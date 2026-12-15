@@ -1,7 +1,7 @@
 import {chromium} from 'playwright-core'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,args:['--enable-unsafe-swiftshader','--use-angle=swiftshader','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,args:['--enable-unsafe-swiftshader','--use-angle=swiftshader','--use-fake-device-for-media-stream=device-count=2','--use-fake-ui-for-media-stream']})
 try{
  const page=await browser.newPage()
  const errors=[]
@@ -86,9 +86,15 @@ try{
  await btn('발표 노트').click()
  assert.ok((await page.locator('textarea').inputValue()).length>20)
  await btn('카메라').click();await btn('카메라 검색').click()
- await page.locator('select option').nth(2).waitFor({state:'attached',timeout:5000})
+ await page.waitForFunction(()=>[...document.querySelectorAll('video')].filter(v=>v.videoWidth>0).length===2,null,{timeout:7000})
+ assert.equal(new Set(await page.locator('select').evaluateAll(els=>els.map(e=>e.value))).size,2)
+ assert.ok(await page.locator('video').evaluateAll(els=>els.every(v=>!v.srcObject.getAudioTracks().length)))
+ await btn('카메라 검색').click()
+ await btn('카메라 검색').waitFor({state:'visible',timeout:5000})
+ await page.locator('select').first().selectOption({index:0})
+ await page.waitForFunction(()=>!document.querySelector('video').srcObject)
  await page.locator('select').first().selectOption({index:1})
- await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
+ await page.waitForFunction(()=>document.querySelector('video').videoWidth>0,null,{timeout:5000})
  assert.ok(await page.locator('select').last().locator('option').nth(1).evaluate(el=>el.disabled))
  if(site){
   assert.deepEqual(errors,[])
@@ -104,9 +110,9 @@ try{
   if(body?.op==='stop'){active='';jogging=false}
   if(body?.op==='beat'&&!jogging&&body.dir==='one'){missing=true;active=''}
   const rows=missing?[]:Array.from({length:7},(_,i)=>({q:(i+1)*.01}))
-  if(inspection)rows.forEach((r,i)=>{r.q=r.angle=i===4?.08:0})
+  if(inspection)rows.forEach((r,i)=>{r.q=r.angle=i===4?.08:i===3?-.016:0;r.id=i+1;r.mode=0;r.amp=0;r.voltage=48;r.v=0})
   if(jogging)rows.forEach(r=>r.target=r.q+.01)
-  await route.fulfill({json:{profile:4,inspection,referenceDeg:.45,calibrated:!inspection,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
+  await route.fulfill({json:{profile:4,inspection,fresh:0,referenceDeg:.45,calibrated:!inspection,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
  }
  await page.route('**/api/control',reply)
  await page.route('**/api/status',reply)
@@ -139,13 +145,24 @@ try{
  await page.getByText(/실물 운전과 영점 저장이 잠겼습니다/).waitFor({timeout:4000})
  assert.equal(await btn('실물 구동').isDisabled(),true)
  assert.equal(await btn('현재 자세로 영점 저장').count(),0)
- assert.equal(await page.locator('.values .outside').count(),1)
+ assert.equal(await page.locator('.values .outside').count(),2)
  await btn('저장값 재검사 · 읽기 전용').click()
  await page.waitForFunction(()=>document.querySelector('.zero button').disabled===false)
  assert.ok(commands.some(c=>c.op==='compare'))
- await btn('실측 보기').click()
+ const inspectionStart=commands.length
+ await btn('실측 전용').click()
  await page.getByText(/관절 측정값/).waitFor()
- assert.equal(await btn('실측 전용').isDisabled(),true)
+ assert.equal(await btn('실측 전용').getAttribute('aria-pressed'),'true')
+ assert.equal(await btn('실측 전용').isEnabled(),true)
+ assert.equal(await btn('실물 구동').isDisabled(),true)
+ assert.match(await page.locator('.alignment').innerText(),/J4\s+＋ 증가 0.92°/)
+ assert.match(await page.locator('.alignment').innerText(),/J5\s+− 감소 4.58°/)
+ missing=true
+ await page.getByText(/실측 상태 확인 중 · 조정 중지/).waitFor({timeout:3000})
+ assert.equal(await page.locator('.alignment .match').count(),0)
+ missing=false
+ await page.getByText(/엔코더 수신 중/).waitFor({timeout:3000})
+ assert.ok(commands.slice(inspectionStart).every(c=>c.op==='probe'))
  assert.equal(await page.locator('.demos button').first().isDisabled(),true)
  assert.equal(await btn('손목 ＋').isDisabled(),true)
  for(const width of [360,768,1440,1920]){
