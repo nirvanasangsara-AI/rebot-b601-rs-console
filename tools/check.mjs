@@ -29,10 +29,12 @@ try{
   await btn('정지').click()
   await btn('시뮬레이션').click()
  }
- for(const text of ['앞 ↑','↗','↑ 위로','손목 ＋']){
+ assert.ok(original.every(a=>parseFloat(a)===0))
+ for(const text of ['↑ 위로','앞 ↑','↗','손목 ＋']){
   const cur=await joint()
   const b=btn(text);await b.hover();await page.mouse.down()
   await page.waitForFunction(a=>[...document.querySelectorAll('.meters strong')].some((el,i)=>el.innerText!==a[i]),cur,{timeout:4000})
+  if(text==='↑ 위로')await page.waitForTimeout(560)
   await page.mouse.up()
   const stopped=await joint()
   await page.waitForTimeout(220)
@@ -46,6 +48,25 @@ try{
  await page.locator('select').first().selectOption({index:1})
  await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
  assert.ok(await page.locator('select').last().locator('option').nth(1).evaluate(el=>el.disabled))
+ // Drop telemetry at the end of a mocked motion. Never bind this check to the physical server.
+ let missing=false
+ const reply=async route=>{
+  const req=route.request(),body=req.postDataJSON?.()
+  if(body?.op==='beat')missing=true
+  const rows=missing?[]:Array.from({length:7},(_,i)=>({q:(i+1)*.01}))
+  await route.fulfill({json:{profile:3,calibrated:true,hardware:true,rows,reason:missing?'수신 대기':'',active:body?.op==='one'?body.id:'',events:[]}})
+ }
+ await page.route('**/api/control',reply)
+ await page.route('**/api/status',reply)
+ await btn('한팔 보기').click()
+ page.on('dialog',d=>d.accept())
+ await btn('실물 구동').click({timeout:6000})
+ const before=await joint()
+ const canvas=await page.locator('canvas').elementHandle()
+ await page.locator('.demos button').first().click()
+ await page.getByText(/마지막 실측 자세/).waitFor({timeout:5000})
+ assert.deepEqual(await joint(),before)
+ assert.ok(await canvas.evaluate(el=>el===document.querySelector('canvas')&&document.querySelectorAll('canvas').length===1))
  assert.deepEqual(errors,[])
  console.log('OK: 4 viewports, two demo directions, stop, manual hold/release, notes and camera isolation')
 }finally{await browser.close()}

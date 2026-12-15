@@ -4,7 +4,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js'
 import {Focus, Box} from 'lucide-react'
 
 const paint={rs_base_black:0x25282b,rs_motor_black:0x222628,rs_anodized_silver:0xd1d5d6,rs_seeed_green:0xb6db24,rs_pla_black:0x394046,rs_wordmark_black:0x17191b}
-export default function Scene({angles,live}){
+export default function Scene({angles,live,stale}){
  const mount=useRef(),pose=useRef(),reset=useRef(),[error,set]=useState(false)
  pose.current=angles
  useEffect(()=>{
@@ -43,7 +43,7 @@ export default function Scene({angles,live}){
     const group=new T.Group();place(group,entry);links[entry.parent].add(group)
     const child=links[entry.child];group.add(child)
     if(entry.kind==='revolute')joints.push([child,new T.Vector3(...entry.axis)])
-    if(entry.kind==='prismatic')child.position.z=.018
+    if(entry.kind==='prismatic')child.position.z=0
    }
    function update(){joints.forEach(([o,axis],i)=>o.quaternion.setFromAxisAngle(axis,pose.current[i]*Math.PI/180))}
    const ring=new T.Mesh(new T.RingGeometry(.105,.107,100),new T.MeshBasicMaterial({color:0xbbe642,transparent:true,opacity:.5}));scene.add(ring)
@@ -68,8 +68,9 @@ export default function Scene({angles,live}){
   }
   init().catch(()=>set(true))
   return()=>{closed=true;cancelAnimationFrame(frame);observer?.disconnect();orbit?.dispose();renderer?.dispose();el.replaceChildren()}
- },[live])
- return <div className="scene"><div ref={mount} className="canvas"/><span className="caption"><Box size={15}/>{live?'관절 측정값':'시뮬레이션'} · B601-RS</span>
+ },[])
+ useEffect(()=>{reset.current?.()},[live])
+ return <div className="scene"><div ref={mount} className="canvas"/><span className="caption"><Box size={15}/>{live?(stale?'마지막 실측 자세 · 수신 대기':'관절 측정값'):'시뮬레이션'} · B601-RS</span>
  <button className="icon focus" title="시점 초기화" onClick={()=>reset.current?.()}><Focus size={18}/></button>
- {error&&<span className="fallback">3D 화면을 열 수 없습니다</span>}<small className="legend">드래그로 회전 · 휠로 확대　/　집게 간격은 예시</small></div>
+ {error&&<span className="fallback">3D 화면을 열 수 없습니다</span>}<small className="legend">드래그로 회전 · 휠로 확대　/　집게는 닫힘 기준</small></div>
 }

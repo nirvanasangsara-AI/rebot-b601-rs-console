@@ -14,7 +14,7 @@ LOW=np.maximum(np.array([float(j.find('limit').get('lower')) for j in chain[:6]]
 HIGH=np.minimum(np.array([float(j.find('limit').get('upper')) for j in chain[:6]]),np.radians([145,170,200,90,90,130]))
 DIR={'f':(1,0,0),'b':(-1,0,0),'l':(0,1,0),'r':(0,-1,0),'u':(0,0,1),'d':(0,0,-1),
      'fl':(1,1,0),'fr':(1,-1,0),'bl':(-1,1,0),'br':(-1,-1,0)}
-HOME=np.radians([0,112,98,-12,6,0])
+HOME=np.zeros(6)
 def fk(q):
     p=np.zeros(3)
     R=np.eye(3)

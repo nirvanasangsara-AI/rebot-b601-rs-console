@@ -5,7 +5,9 @@ from contextlib import contextmanager
 
 MODELS = ('rs-06',) * 3 + ('rs-00',) * 4
 AMPLITUDE = math.radians(3)
-PERIOD = 4.0
+PERIOD = 6.0
+# Lower than the B601-RS driver defaults (50 / 4). Only unloaded roll.
+WRIST_KP, WRIST_KD = 12.0, 1.2
 MAX_SPEED = math.pi * AMPLITUDE / PERIOD
 MAX_GAP = 0.15
 CHANNEL = 'can0@1000000'
@@ -59,7 +61,7 @@ def guard(rows):
     return ''
 
 
-def wrist(motors, direction, interrupted, publish, manual=False):
+def wrist(motors, direction, interrupted, publish, manual=False, rate=lambda:1.0):
     # Only the roll joint is ever enabled. Other links must be supported at rest.
     if direction not in (-1, 1):
         raise ValueError('지정되지 않은 방향')
@@ -74,12 +76,16 @@ def wrist(motors, direction, interrupted, publish, manual=False):
     m = motors[5]
     start = rows[5]['q']
     travel = 0.0
-    previous = t0 = time.monotonic()
+    elapsed = 0.0
+    speed = 1.0
+    previous = time.monotonic()
     try:
         m.enable()
         while True:
             now = time.monotonic()
-            elapsed = now - t0
+            dt = now - previous
+            speed += max(-dt,min(dt,rate()-speed))
+            elapsed += dt*speed
             if interrupted():
                 if manual:
                     break
@@ -90,7 +96,7 @@ def wrist(motors, direction, interrupted, publish, manual=False):
             target = start + direction*AMPLITUDE*(1-math.cos(2*math.pi*min(elapsed/PERIOD,1)))/2
             if manual:
                 target = start + direction*AMPLITUDE*min(1, elapsed/2)
-            m.send_mit(target, 0.0, 5.0, 0.35, 0.0)
+            m.send_mit(target, 0.0, WRIST_KP, WRIST_KD, 0.0)
             time.sleep(0.012)
             feedback = m.get_state_snapshot()
             if feedback is None or feedback.feedback_age_s > 0.08:
@@ -101,6 +107,8 @@ def wrist(motors, direction, interrupted, publish, manual=False):
                 raise RuntimeError(f'J6 모터 오류 {state.fault_code}')
             if not math.isfinite(pos+vel):
                 raise RuntimeError('J6 유효하지 않은 피드백')
+            if abs(state.torq) > 0.55 or not math.isfinite(state.torq):
+                raise RuntimeError('J6 부하 확인 필요')
             if abs(pos-start)>0.075:
                 raise RuntimeError(f'J6 이동 한계 초과 {math.degrees(pos-start):+.2f}°')
             if abs(vel)>0.24:
@@ -108,7 +116,7 @@ def wrist(motors, direction, interrupted, publish, manual=False):
             if abs(target-pos)>0.036:
                 raise RuntimeError(f'J6 추종 오차 · 목표 {math.degrees(target-start):+.2f}° / 실측 {math.degrees(pos-start):+.2f}°')
             travel = max(travel, direction*(pos-start))
-            rows[5].update(q=pos,v=vel)
+            rows[5].update(q=pos,v=vel,target=target,base=start)
             publish(rows, min(1, elapsed/PERIOD))
             if elapsed >= (2.0 if manual else PERIOD+0.22):
                 break
@@ -118,6 +126,8 @@ def wrist(motors, direction, interrupted, publish, manual=False):
     after = read(motors)
     publish(after, 1)
     if manual:
+        if elapsed > 1.0 and travel < math.radians(0.3):
+            raise RuntimeError('J6 수동 이동 미확인 · 간섭 확인 필요')
         return f'수동 정지 · 손목 변화 {math.degrees(after[5]["q"]-start):+.1f}°'
     if (guard(after) or travel < AMPLITUDE*0.55 or abs(after[5]['q']-start) > 0.022
             or any(abs(x['q']-y['q'])>0.035 for x,y in zip(rows,after) if x['id'] != 6)):
