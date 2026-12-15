@@ -161,7 +161,7 @@ class Jaw:
 
 def grip_only(motors, calibration, direction, cancelled, publish, rate):
     rows = arm.read(motors)
-    reason = arm.guard(rows)
+    reason = arm.reference_errors(rows, calibration, jaw_travel=JAW_LIMIT)
     if reason or not calibration:
         raise RuntimeError(reason or '집게 영점 확인 필요')
     jaw = Jaw(motors[6], calibration['zero'][6])
@@ -226,7 +226,7 @@ def run(motors, calibration, command, cancelled, report, *, support: LoadSupport
     zeros = np.array(calibration['zero'])
     delta = np.array([r['q'] for r in rows]) - zeros
     if (zeros.shape != (7,) or not np.all(np.isfinite(delta))
-            or np.max(abs(delta)) > math.radians(.45)):
+            or np.max(abs(delta)) > math.radians(arm.REFERENCE_DEG)):
         raise RuntimeError('접힌 기준 자세 재확인 필요')
     zero = zeros[:6]
     measured = delta[:6]

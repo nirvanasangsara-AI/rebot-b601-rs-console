@@ -15,7 +15,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 SERVICE_LOCK = ROOT / '.local' / 'service-lock'
-LOCK_REASON = '실물 점검 잠금 · 팔 낙하 원인과 지지 상태 확인 필요'
+LOCK_REASON = '실물 점검 잠금 · 손목 정지 이력 및 기준 자세 확인'
 clock = time.monotonic
 lock = threading.RLock()
 busy = threading.Lock()
@@ -51,21 +51,30 @@ def expired():
 
 
 def calibrate(op):
-    if not hardware or SERVICE_LOCK.exists() or not busy.acquire(False):
+    compare = op == 'compare'
+    if not hardware or (SERVICE_LOCK.exists() and not compare) or not busy.acquire(False):
         return 409
     try:
         with lock:
             cancel.clear()
             state.update(calibrated=False,phase='보정 중')
-        prev=calibration.load() if op=='verify' else None
-        if op=='verify' and not prev:
+        prev=calibration.load() if op in ('verify','compare') else None
+        if op in ('verify','compare') and not prev:
             raise RuntimeError('저장된 기준이 없습니다')
         with arm.bus() as motors:
             doc=calibration.measure(motors,cancel.is_set,prev)
             rows=arm.read(motors)
+            error=arm.reference_errors(rows,doc)
+            if error:
+                raise RuntimeError(error)
         with lock:
             if cancel.is_set():
                 raise InterruptedError
+            if compare or SERVICE_LOCK.exists():
+                state.update(cal=doc,calibrated=False,phase='점검')
+                publish(rows,0)
+                log(f"저장 기준 일치 · 최대 차이 {doc['error']:.3f}° · 운전 잠금 유지")
+                return 200
             state.update(cal=doc,calibrated=True,phase='대기',rate=1.0)
             publish(rows,0)
             log(f"기준 자세 측정 완료 · 최대 잔차 {doc['error']:.3f}°")
@@ -128,7 +137,7 @@ def run(name):
             if name in jog.GRIP:
                 result = jog.grip_only(motors, state['cal'], name, expired, publish, lambda:state['rate'])
             else:
-                result = arm.wrist(motors, ACTIONS[name], expired, publish, name in ('minus','plus'),lambda:state['rate'])
+                result = arm.wrist(motors, ACTIONS[name], expired, publish, name in ('minus','plus'),lambda:state['rate'],reference=state['cal'])
         with lock:
             state['phase'] = '대기'
             log(result)
@@ -153,8 +162,10 @@ def probe():
     try:
         with arm.bus() as motors:
             rows = arm.read(motors)
-        publish(rows, 0)
         with lock:
+            publish(rows, 0)
+            if state['calibrated'] and arm.reference_errors(rows,state['cal'],jaw_travel=jog.JAW_LIMIT if state['calibrated'] and not SERVICE_LOCK.exists() else 0.):
+                state.update(calibrated=False, phase='점검')
             if state['phase'] in ('대기','연결 대기') and not state['events']:
                 state.update(phase='대기', message='모터 7개 응답')
     except Exception:
@@ -173,15 +184,18 @@ def snapshot():
         if rows and state['cal']:
             rows=[dict(r,angle=r['q']-z) for r,z in zip(rows,state['cal']['zero'])]
         reason = arm.guard(rows)
-        if not state['calibrated'] or not state['cal']:
-            reason = reason or ('정지 원인과 저장 기준 확인 필요' if state['cal'] else '영점 보정 필요')
+        if not state['active'] and state['cal'] and not reason:
+            reason = arm.reference_errors(rows,state['cal'],jaw_travel=jog.JAW_LIMIT if state['calibrated'] and not SERVICE_LOCK.exists() else 0.)
         locked = hardware and SERVICE_LOCK.exists()
         if locked:
-            reason = LOCK_REASON
+            reason = '실물 점검 잠금 · '+reason if reason else LOCK_REASON
+        elif not state['calibrated'] or not state['cal']:
+            reason = reason or ('정지 원인과 저장 기준 확인 필요' if state['cal'] else '영점 보정 필요')
         # No release-qualified physical lift backend. Offline tests still
         # exercise the controller, including the effects of losing support.
         return {**state, 'rows':rows, 'hardware':hardware, 'cartesian':False,
-                'inspection':locked, 'calibrated':state['calibrated'] and not locked,
+                'inspection':locked, 'calibrated':state['calibrated'] and not locked and (bool(state['active']) or not reason),
+                'referenceDeg':arm.REFERENCE_DEG,
                 'reason':reason,
                 'fresh':round(clock()-last_read,2) if rows else None}
 
@@ -192,6 +206,8 @@ def control(data):
     if op == 'probe':
         probe()
         return 200
+    if op == 'compare' and hardware and SERVICE_LOCK.exists():
+        return calibrate(op)
     if op in ('calibrate','verify') and data.get('confirmed') is True:
         return calibrate(op)
     rate=data.get('rate',1)

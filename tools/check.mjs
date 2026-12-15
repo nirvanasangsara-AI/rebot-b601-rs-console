@@ -97,8 +97,9 @@ try{
   if(body?.op==='stop'){active='';jogging=false}
   if(body?.op==='beat'&&!jogging&&body.dir==='one'){missing=true;active=''}
   const rows=missing?[]:Array.from({length:7},(_,i)=>({q:(i+1)*.01}))
+  if(inspection)rows.forEach((r,i)=>{r.q=r.angle=i===4?.08:0})
   if(jogging)rows.forEach(r=>r.target=r.q+.01)
-  await route.fulfill({json:{profile:4,inspection,calibrated:!inspection,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
+  await route.fulfill({json:{profile:4,inspection,referenceDeg:.45,calibrated:!inspection,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
  }
  await page.route('**/api/control',reply)
  await page.route('**/api/status',reply)
@@ -131,6 +132,19 @@ try{
  await page.getByText(/실물 운전과 영점 저장이 잠겼습니다/).waitFor({timeout:4000})
  assert.equal(await btn('실물 구동').isDisabled(),true)
  assert.equal(await btn('현재 자세로 영점 저장').count(),0)
+ assert.equal(await page.locator('.values .outside').count(),1)
+ await btn('저장값 재검사 · 읽기 전용').click()
+ await page.waitForFunction(()=>document.querySelector('.zero button').disabled===false)
+ assert.ok(commands.some(c=>c.op==='compare'))
+ await btn('실측 보기').click()
+ await page.getByText(/관절 측정값/).waitFor()
+ assert.equal(await btn('실측 전용').isDisabled(),true)
+ assert.equal(await page.locator('.demos button').first().isDisabled(),true)
+ assert.equal(await btn('손목 ＋').isDisabled(),true)
+ for(const width of [360,768,1440,1920]){
+  await page.setViewportSize({width,height:900})
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ }
  assert.deepEqual(errors,[])
  console.log('OK: 4 viewports, simulated motion, mocked live direction/roll/jaw, hold/release, Esc, stale readings, notes and camera')
 }finally{await browser.close()}

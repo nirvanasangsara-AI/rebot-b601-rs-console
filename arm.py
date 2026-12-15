@@ -10,6 +10,7 @@ PERIOD = 6.0
 WRIST_KP, WRIST_KD = 12.0, 1.2
 MAX_SPEED = math.pi * AMPLITUDE / PERIOD
 MAX_GAP = 0.15
+REFERENCE_DEG = .45  # Station repeatability check, not a manufacturer limit.
 CHANNEL = 'can0@1000000'
 
 
@@ -61,14 +62,34 @@ def guard(rows):
     return ''
 
 
-def wrist(motors, direction, interrupted, publish, manual=False, rate=lambda:1.0):
+def reference_errors(rows, reference, *, jaw_travel=0.):
+    if not reference or len(reference.get('zero', [])) != 7:
+        return '저장된 기준이 없습니다'
+    error = guard(rows)
+    if error:
+        return error
+    differences = []
+    for r, z in zip(rows, reference['zero']):
+        delta = r['q'] - z
+        if not math.isfinite(delta) or abs(z) >= .26:
+            return '저장된 기준값 확인 필요'
+        # After calibration an opened jaw must still be able to close.
+        # The reference measurement itself always requires a closed jaw.
+        if r['id']==7 and jaw_travel and -.002 <= delta <= jaw_travel+.002:
+            continue
+        if abs(delta) > math.radians(REFERENCE_DEG):
+            differences.append(f"J{r['id']} {math.degrees(delta):+.3f}°")
+    return '저장 기준 차이 · ' + ' / '.join(differences) if differences else ''
+
+
+def wrist(motors, direction, interrupted, publish, manual=False, rate=lambda:1.0, *, reference):
     # Only the roll joint is ever enabled. Other links must be supported at rest.
     if direction not in (-1, 1):
         raise ValueError('지정되지 않은 방향')
     first = read(motors)
     time.sleep(0.12)
     rows = read(motors)
-    reason = guard(first) or guard(rows)
+    reason = reference_errors(first, reference) or reference_errors(rows, reference)
     if reason or max(abs(a['q']-b['q']) for a, b in zip(first, rows)) > 0.012:
         raise RuntimeError(reason or '시작 자세가 움직이고 있습니다')
     if interrupted():

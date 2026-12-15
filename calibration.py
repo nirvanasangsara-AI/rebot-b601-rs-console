@@ -36,12 +36,17 @@ def measure(motors, cancelled, previous=None):
         samples.append(sample(motors,cancelled))
         time.sleep(.045)
     columns=list(zip(*samples))
-    if max(max(c)-min(c) for c in columns)>math.radians(.35):
-        raise RuntimeError('팔이 움직였습니다. 정지 후 다시 측정하세요')
     zero=previous['zero'] if previous else [statistics.median(c) for c in columns]
-    residual=max(abs(a-b) for _ in range(4) for a,b in zip(sample(motors,cancelled),zero))
-    if residual>math.radians(.45):
-        raise RuntimeError('저장된 기준과 자세가 다릅니다. 기준 자세를 다시 확인하세요')
+    samples.extend(sample(motors,cancelled) for _ in range(4))
+    columns=list(zip(*samples))
+    if max(max(c)-min(c) for c in columns)>math.radians(.35):
+        raise RuntimeError('측정 중 자세가 변했습니다. 정지 후 다시 측정하세요')
+    worst=[max((a-z for a in col),key=abs) for col,z in zip(columns,zero)]
+    residual=max(map(abs,worst))
+    if residual>math.radians(arm.REFERENCE_DEG):
+        axes=[f'J{i} {math.degrees(d):+.3f}°' for i,d in enumerate(worst,1)
+              if abs(d)>math.radians(arm.REFERENCE_DEG)]
+        raise RuntimeError('저장 기준 차이 · '+' / '.join(axes))
     result=dict(model='B601-RS',zero=zero,stamp=previous['stamp'] if previous else time.strftime('%Y-%m-%d %H:%M:%S'),
                 error=round(math.degrees(residual),3))
     if cancelled():

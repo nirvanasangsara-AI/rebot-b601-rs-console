@@ -8,6 +8,9 @@ from unittest.mock import patch
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import arm
+import calibration
+import jog
+from contextlib import nullcontext
 import kinematics as ik
 import server
 
@@ -51,7 +54,7 @@ class Bench(unittest.TestCase):
     def execute(self, stop=lambda:False, manual=False):
         samples=[dict(id=i,q=0,v=0,amp=0,voltage=48,mode=0,fault=0,warning=0) for i in range(1,8)]
         with patch.object(arm,'time',SimpleNamespace(monotonic=lambda:self.t,sleep=self.sleep)),patch.object(arm,'read',return_value=samples):
-            return arm.wrist([None]*5+[self,None],1,stop,lambda *_:None,manual,lambda:1.5 if 1<self.t<3 else 1.)
+            return arm.wrist([None]*5+[self,None],1,stop,lambda *_:None,manual,lambda:1.5 if 1<self.t<3 else 1.,reference={"zero":[0.]*7})
 
     def test_speed_change_does_not_jump(self):
         self.execute()
@@ -79,6 +82,59 @@ class Bench(unittest.TestCase):
         with patch.object(server,'hardware',True),patch.object(server,'last_read',server.clock()),patch.object(server,'state',{**server.state,'rows':ok, 'calibrated':False}),patch.object(server,'run') as run:
             self.assertEqual(server.control(dict(op='one',id='bench-only-1',at=int(server.time.time()*1000),profile=4,clear=True)),409)
             run.assert_not_called()
+
+    def stationary(self, delta=0):
+        return [dict(id=i,q=delta if i==5 else 0,v=0,amp=0,voltage=48,mode=0,fault=0,warning=0)
+                for i in range(1,8)]
+
+    def test_fresh_reference_check_before_enable(self):
+        reference=dict(zero=[0.]*7)
+        with patch.object(arm,'read',return_value=self.stationary(.08)),patch.object(arm,'time',self):
+            with self.assertRaisesRegex(RuntimeError,'J5'):
+                arm.wrist([self]*7,1,lambda:False,None,reference=reference)
+            with self.assertRaisesRegex(RuntimeError,'J5'):
+                jog.grip_only([self]*7,reference,'open',lambda:False,None,lambda:1.)
+        self.assertFalse(self.enabled)
+        self.assertFalse(self.traces)
+
+    def test_jaw_travel_not_applied_to_reference_check(self):
+        rows=self.stationary()
+        ref=dict(zero=[0.]*7)
+        rows[6]['q']=jog.JAW_LIMIT
+        self.assertIn('J7',arm.reference_errors(rows,ref))
+        self.assertEqual('',arm.reference_errors(rows,ref,jaw_travel=jog.JAW_LIMIT))
+        rows[6]['q']+=.01
+        self.assertIn('J7',arm.reference_errors(rows,ref,jaw_travel=jog.JAW_LIMIT))
+
+    def test_first_sample_cannot_hide_behind_last_four(self):
+        values=[self.stationary(math.radians(d)) for d in [.50]+[.3]*15]
+        with patch.object(arm,'read',side_effect=values),patch.object(calibration,'time',self):
+            with self.assertRaisesRegex(RuntimeError,'J5'):
+                calibration.measure([],lambda:False,dict(zero=[0.]*7,stamp='test'))
+
+    def test_compare_under_inspection_never_saves_or_arms(self):
+        ref=dict(zero=[0.]*7,stamp='test')
+        for degrees,code in ((0.,200),(4.55,422)):
+            status=dict(server.state,cal=ref,calibrated=False,rows=[],events=[])
+            with patch.multiple(server,hardware=True,state=status,SERVICE_LOCK=Path(__file__)), \
+                    patch.object(arm,'read',return_value=self.stationary(math.radians(degrees))), \
+                    patch.object(arm,'bus',return_value=nullcontext([])),patch.object(server,'log'), \
+                    patch.object(calibration,'load',return_value=ref),patch.object(calibration,'time',self), \
+                    patch.object(calibration,'FILE') as file:
+                self.assertEqual(server.control({'op':'compare'}),code)
+                self.assertFalse(server.snapshot()['calibrated'])
+                self.assertTrue(server.snapshot()['inspection'])
+                self.assertFalse(file.mock_calls)
+
+    def test_stale_verified_state_latches_closed_on_drift(self):
+        status=dict(server.state,cal={'zero':[0.]*7},calibrated=True,rows=[],events=[])
+        with patch.multiple(server,hardware=True,state=status,SERVICE_LOCK=Path(__file__).with_suffix('.absent')), \
+                patch.object(arm,'bus',side_effect=lambda:nullcontext([])), \
+                patch.object(arm,'read',side_effect=[self.stationary(.08),self.stationary()]):
+            server.probe()
+            self.assertIn('J5',server.snapshot()['reason'])
+            server.probe()
+            self.assertFalse(server.snapshot()['calibrated'])
 
     def test_cartesian_directions(self):
         q=ik.move(ik.HOME,'u',.015)

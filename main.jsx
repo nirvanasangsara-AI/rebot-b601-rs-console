@@ -12,7 +12,7 @@ const SIM_ROLL_SPEED=15
 const SIM_ROLL_LIMIT=130
 const SIM_DEMO_ANGLE=30
 const post=async data=>{
- const r=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:data.op==='stop',signal:AbortSignal.timeout(['verify','calibrate'].includes(data.op)?12000:1800)})
+ const r=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:data.op==='stop',signal:AbortSignal.timeout(['verify','calibrate','compare'].includes(data.op)?12000:1800)})
  if(!r.ok)throw Error(r.status)
  return r.json()
 }
@@ -47,13 +47,14 @@ function App(){
  async function measure(op){
   if(cmd.current||calRef.current)return
   const intro=op==='verify'?'저장된 기준과 일치하면 운전 잠금이 풀립니다.':'현재 자세를 맥북 영점으로 저장합니다. 기존 기준은 백업됩니다.'
-  if(!confirm(intro+' 모터 영점은 그대로입니다. 정지 원인을 점검하고 제조사 기준대로 팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫았나요?'))return
-  calRef.current=true;calWait(true);switchMode(false);position(HOME)
+  if(op!=='compare'&&!confirm(intro+' 모터 영점은 그대로입니다. 정지 원인을 점검하고 제조사 기준대로 팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫았나요?'))return
+  calRef.current=true;calWait(true)
+  if(op!=='compare'){switchMode(false);position(HOME)}
   try{
    const x=await post({op,confirmed:true})
-   update(x);say(x.message)
+   update(x);say(x.message||'저장값 확인 필요')
   }catch{
-   try{const x=await (await fetch('/api/status')).json();update(x);say(x.message)}
+   try{const x=await (await fetch('/api/status')).json();update(x);say(x.message||'저장값 확인 필요')}
    catch{say('연결 확인 필요')}
   }finally{calWait(false);calRef.current=false}
  }
@@ -187,17 +188,27 @@ function App(){
  const stop=()=>end('정지')
  return <main>
  <header><div className="brand"><Bot/> reBot <span>B601-RS</span></div><div className="row"><span className={s.rows.length?'good':'muted'}><Radio size={16}/> {s.rows.length?'모터 7 / 7':'연결 대기'}</span><button className="icon" title="전체 화면" onClick={()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}><Maximize size={18}/></button><button className="stop" onClick={stop}><Square size={15} fill="currentColor"/>정지 <small>Esc</small></button></div></header>
- <div className="top"><h1>로봇 암 제어</h1><div className="switch"><button disabled={!!active||holding} className={!live?'selected':''} onClick={()=>{switchMode(false);position(HOME);say('시뮬레이션 대기')}}>시뮬레이션</button><button disabled={!ready||!!active||calBusy||holding} className={live?'selected':''} onClick={()=>{if(confirm('수동 운전은 팔 6축과 집게를 움직입니다. 팔의 낙하 방지 받침과 비상 정지 수단, 빈 집게, 주변과 가동 범위, 다른 제어 앱 종료를 확인하세요. 정지·통신 단절 시 모터가 해제되며 팔이 내려올 수 있습니다.')){switchMode(true);say('실물 조작 준비 · 저속')}}}>실물 구동</button></div></div>
+ <div className="top"><h1>로봇 암 제어</h1><div className="switch"><button disabled={!!active||holding} className={!live?'selected':''} onClick={()=>{switchMode(false);position(HOME);say('시뮬레이션 대기')}}>시뮬레이션</button><button disabled={!ready||!!active||calBusy||holding} className={live&&!s.inspection?'selected':''} onClick={()=>{if(confirm('수동 운전은 팔 6축과 집게를 움직입니다. 팔의 낙하 방지 받침과 비상 정지 수단, 빈 집게, 주변과 가동 범위, 다른 제어 앱 종료를 확인하세요. 정지·통신 단절 시 모터가 해제되며 팔이 내려올 수 있습니다.')){switchMode(true);say('실물 조작 준비 · 저속')}}}>{live&&s.inspection?'실측 전용':'실물 구동'}</button></div></div>
  {s.hardware&&<details className="zero" open={calBusy||!s.calibrated}>
  <summary>{s.inspection?s.reason:calBusy?'영점 측정 중 · 움직이지 마세요':s.calibrated?'영점 확인 완료':'실물 잠금 · 기준 자세를 확인하세요'}{s.calibrated&&s.cal&&<small>　재측정 차이 {s.cal.error.toFixed(3)}°</small>}</summary>
- {s.inspection?<p>실물 운전과 영점 저장이 잠겼습니다. 모터가 해제되면 팔이 내려올 수 있습니다. 아래 각도는 기존 영점과의 차이입니다.</p>:<p>팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫으세요. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 영점 사진</a> · {s.cal?'저장 시각 '+s.cal.stamp+' · 표시 각도는 저장 기준과의 차이입니다.':'맥북 기준만 저장합니다.'}</p>}
- <div className="values">{s.rows.map((r,i)=><div key={i}><small>{i===6?'집게':'J'+(i+1)}</small>　{((r.angle??r.q)*180/Math.PI).toFixed(2)}° <small>{r.torque!=null?r.torque.toFixed(2)+' N·m':s.active?'구동 중':r.amp?.toFixed(2)+' A'}</small></div>)}</div>
+ {s.inspection?<p>실물 운전과 영점 저장이 잠겼습니다. 모터가 해제되면 팔이 내려올 수 있습니다. {s.cal?'저장 시각 '+s.cal.stamp+' · 맥북 기준 ±'+s.referenceDeg+'°':'저장된 기준 없음'}</p>:<p>팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫으세요. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 영점 사진</a> · {s.cal?'저장 시각 '+s.cal.stamp+' · 표시 각도는 저장 기준과의 차이입니다.':'맥북 기준만 저장합니다.'}</p>}
+ <div className="values">{s.rows.map((r,i)=>{
+   const deg=x=>(x*180/Math.PI).toFixed(3)+'°'
+   const outside=s.inspection&&Math.abs(r.angle)>s.referenceDeg*Math.PI/180
+   return <div key={i} className={outside?'outside':''}><small>{i===6?'집게':'J'+(i+1)}{outside?' · 초과':''}</small>
+   {s.inspection&&s.cal&&<><small>저장 {deg(s.cal.zero[i])}</small><small>현재 {deg(r.q)}</small>차이 </>}{deg(r.angle??r.q)}
+   <small>{r.torque!=null?r.torque.toFixed(2)+' N·m':s.active?'구동 중':r.amp?.toFixed(2)+' A'}</small></div>
+ })}</div>
+ {s.inspection&&s.cal&&<div className="pair">
+ <button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('compare')}>{calBusy?'측정 중…':'저장값 재검사 · 읽기 전용'}</button>
+ <button disabled={calBusy||!!active||!!s.active||!measured.length} onClick={()=>{switchMode(true);show(0);say('실측 보기 · 운전 잠금')}}>실측 보기</button>
+ </div>}
  {!s.inspection&&<div className="pair">{s.cal&&<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('verify')}>저장값 확인 후 잠금 해제</button>}<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('calibrate')}>현재 자세로 영점 저장</button></div>}<p>{s.message}</p></details>}
  <div className="layout"><section className="panel controls">
  <h2><Play/> {live?'저속 시연':'모의 시연'} <small>손목 · {live?'3':'최대 '+SIM_DEMO_ANGLE}° 왕복 / {Number((6/rate).toFixed(1))}초</small></h2>
  <div className="demos">{['one','two'].map((op,i)=><button key={op} className={active===op?'on':''} disabled={!!active||!!s.active||(live&&!ready)} onClick={()=>start(op)}><b>{i+1}</b>{i?<RotateCw/>:<RotateCcw/>}{i?'＋ 방향':'− 방향'}</button>)}</div>
  <div className="slider"><label htmlFor="rate">{live?'실물 속도':'모의 재생 속도'} <b>{rate.toFixed(2)}배</b></label>
- <input id="rate" type="range" min={minRate} max={maxRate} step={live ? .01 : .25} value={rate} onChange={e=>changeRate(Number(e.target.value))}/>
+ <input disabled={blocked} id="rate" type="range" min={minRate} max={maxRate} step={live ? .01 : .25} value={rate} onChange={e=>changeRate(Number(e.target.value))}/>
  <div><small>최저 {minRate}배</small><small>{live?'손목 최대 '+(Math.PI*3*rate/6).toFixed(2):'손목 수동 '+Number((SIM_ROLL_SPEED*rate).toFixed(2))}°/초</small><small>최고 {maxRate}배</small></div></div>
  <h2><Gamepad2/> 수동 운전 <small>누르는 동안 이동</small></h2>
  <p className="hint" role="status">{hint}</p>
