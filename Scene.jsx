@@ -57,11 +57,28 @@ export default function Scene({angles,jaw,live,stale}){
     Object.assign(camera,{left:-half*aspect,right:half*aspect,top:half,bottom:-half});camera.updateProjectionMatrix();renderer.setSize(w,hh);renderer.render(scene,camera)
    }
    observer=new ResizeObserver(reset.current);observer.observe(el);reset.current()
+   // Enlarge the orthographic field only when the moving arm needs room.
+   // Preserve the operator's chosen zoom and orbit.
+   const bounds=new T.Box3(),corner=new T.Vector3()
+   function frameArm(){
+    bounds.setFromObject(links.base_link)
+    camera.updateMatrixWorld()
+    let scale=1
+    for(let i=0;i<8;i++){
+     corner.set((i&1?bounds.max:bounds.min).x,(i&2?bounds.max:bounds.min).y,(i&4?bounds.max:bounds.min).z)
+     corner.applyMatrix4(camera.matrixWorldInverse)
+     scale=Math.max(scale,Math.abs(corner.x)/camera.right/.93,Math.abs(corner.y)/camera.top/.83)
+    }
+    if(scale>1.0001){
+     for(const edge of ['left','right','top','bottom'])camera[edge]*=scale
+     camera.updateProjectionMatrix()
+    }
+   }
    let prev=''
    function render(){
     if(closed)return
     const signature=[...pose.current,...camera.position.toArray(),camera.zoom,el.clientWidth,el.clientHeight].join(',')
-    if(signature!==prev){update();renderer.render(scene,camera);prev=signature}
+    if(signature!==prev){update();frameArm();renderer.render(scene,camera);prev=signature}
     frame=requestAnimationFrame(render)
    }
    render()

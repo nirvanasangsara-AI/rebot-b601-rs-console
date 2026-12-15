@@ -44,10 +44,24 @@ class Motor:
         return 0,0
 
 
+class TestSupport:
+    def __init__(self):
+        self.engaged = False
+        self.wait = 0
+    def ready(self):
+        return True
+    def engage(self):
+        self.engaged = True
+    def secured(self):
+        self.wait -= 1
+        return self.engaged and self.wait < 0
+
+
 class TestJog(unittest.TestCase):
     def setUp(self):
         self.zeros=[-.06,-.01,-.002,.016,-.13,.004,-.002]
         self.axes=[Motor(z) for z in self.zeros]
+        self.support=TestSupport()
         self.t=0.
         self.path=[]
         self.now=SimpleNamespace(monotonic=lambda:self.t,sleep=self.sleep)
@@ -65,7 +79,7 @@ class TestJog(unittest.TestCase):
         def report(rows,point,info):
             self.path.append((self.t,point.copy(),rows[5]['q'],rows[6]['q']))
         with patch.object(jog,'time',self.now),patch.object(arm,'read',self.read),patch.object(jog,'gravity',lambda _:np.zeros(6)):
-            jog.run(self.axes,{'zero':self.zeros},command,lambda:self.t>=program[-1][0],report)
+            jog.run(self.axes,{'zero':self.zeros},command,lambda:self.t>=program[-1][0],report,support=self.support)
 
     def test_press_hold_and_release_all_axes(self):
         program=[(4.4,'u'),(4.8,''),(5.4,'f'),(6.,'b'),(6.2,''),(6.8,'l'),(7.4,'r'),
@@ -95,26 +109,42 @@ class TestJog(unittest.TestCase):
                     self.drive([(4,'u')])
                 self.assertFalse(any(m.enabled for m in self.axes))
 
-    def test_release_holds_until_cancel_then_support_is_lost(self):
-        # This reproduces the hazard, it does not qualify the model for live use.
+    def test_no_actuation_without_support(self):
+        self.support=None
+        with self.assertRaisesRegex(RuntimeError,'독립 하중 지지'):
+            self.drive([(4.,'u')])
+        self.assertFalse(any(m.commands for m in self.axes))
+
+    def test_release_holds_until_cancel_then_requests_support(self):
         with self.assertRaises(InterruptedError):
             self.drive([(4.,'u'),(4.5,'')])
         self.assertGreater(self.path[-1][1][2],jog.LIFT)
         self.assertFalse(any(m.enabled for m in self.axes))
         self.assertFalse(server.snapshot()['cartesian'])
 
-    def test_fault_after_lift_cuts_all_torque(self):
+        self.assertTrue(self.support.engaged)
+
+    def test_fault_after_lift_holds_until_support_secured(self):
         original=self.sleep
+        frozen=[]
+        self.support.wait=6
         def inject(dt):
             original(dt)
-            if self.t>4.:
+            if self.t>4. and not frozen:
                 self.axes[5].state.pos+=.04
+                frozen.extend(m.state.pos for m in self.axes[:6])
+            elif frozen:
+                self.assertTrue(all(m.enabled for m in self.axes[:6]))
+                np.testing.assert_allclose([m.state.pos for m in self.axes[:6]],frozen)
         self.now.sleep=inject
         with self.assertRaisesRegex(RuntimeError,'J6 추종 오차'):
             self.drive([(4.5,'u')])
         self.assertGreater(self.path[-1][1][2],jog.LIFT)
         self.assertFalse(any(m.enabled for m in self.axes))
         self.assertFalse(server.snapshot()['cartesian'])
+        self.assertTrue(self.support.engaged)
+        self.assertEqual(self.support.wait,-1)
+        self.assertGreaterEqual(len(frozen),6)
 
     def test_distinct_limit_and_tracking_failure(self):
         zero=np.array(self.zeros[:6])
@@ -167,13 +197,13 @@ class TestJog(unittest.TestCase):
             bus.assert_not_called()
 
     def test_simulation_rate_is_isolated(self):
-        for rate in (1.,1.5,2.25,3.):
+        for rate in (3.,6.,9.,12.):
             p=jog.offset(server.simulate(np.zeros(6),'u',rate))
-            self.assertAlmostEqual(p[2],.0025*.06*rate,delta=1e-6)
-        for rate in (2.25,3.,float('nan'),float('inf')):
+            self.assertAlmostEqual(p[2],server.SIM_SPEED*.06*rate,delta=1e-6)
+        for rate in (2.25,3.,12.,float('nan'),float('inf')):
             self.assertEqual(server.control(dict(op='one',rate=rate)),400)
             self.assertEqual(server.control(dict(op='beat',rate=rate)),400)
-        for rate in (.9,3.01,float('nan')):
+        for rate in (2.99,12.01,float('nan')):
             with self.assertRaises(ValueError):
                 server.simulate(np.zeros(6),'u',rate)
 
@@ -190,6 +220,40 @@ class TestJog(unittest.TestCase):
             server.last_beat-=1
             self.assertEqual(beat(4,'f'),409)
             self.assertEqual(server.direction,'')
+
+    def test_level_extension_and_return(self):
+        q=np.zeros(6)
+        for _ in range(15):
+            q=server.simulate(q,'u',3)
+        start=q.copy()
+        p0,R0,_=jog.ik.fk(start)
+        peak=0.
+        for i in range(22):
+            q=server.simulate(q,'f',3)
+            p,R,_=jog.ik.fk(q)
+            np.testing.assert_allclose(p,p0+[(i+1)*.0144,0,0],atol=1e-6)
+            np.testing.assert_allclose(R,R0,atol=1e-6)
+            peak=max(peak,q[1])
+        self.assertGreater(peak,np.pi/2)
+        self.assertTrue(np.all(abs(q[1:4]-start[1:4])>.1))
+        for _ in range(22):
+            q=server.simulate(q,'b',3)
+        np.testing.assert_allclose(q,start,atol=1e-5)
+        for op in ('l','r'):
+            q=server.simulate(q,op,12)
+        np.testing.assert_allclose(q,start,atol=1e-5)
+
+    def test_simulated_end_of_reach_allows_reverse(self):
+        q=server.simulate(np.zeros(6),'u',12)
+        for _ in range(12):
+            next_q=server.simulate(q,'f',12)
+            if np.array_equal(next_q,q):
+                break
+            q=next_q
+        else:
+            self.fail('model did not stop at reach')
+        self.assertGreater(jog.offset(q)[0],.4)
+        self.assertLess(jog.offset(server.simulate(q,'b',3))[0],jog.offset(q)[0])
 
     def test_work_envelope(self):
         for op in ('f','b','l','r','d','fr'):

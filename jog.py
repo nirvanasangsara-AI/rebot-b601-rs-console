@@ -1,6 +1,7 @@
 """Local hold-to-move control near the supported, unloaded B601-RS reference."""
 import math
 from pathlib import Path
+from typing import Protocol
 import time
 import numpy as np
 
@@ -61,6 +62,20 @@ def grip_step(q, direction, dt, rate):
     return min(JAW_LIMIT, max(0., q + GRIP[direction]*math.radians(1.5)*rate*min(.025,dt)))
 
 
+class LoadSupport(Protocol):
+    """Independent, fail-safe load retainer. No physical adapter on this rig."""
+    def ready(self) -> bool: ...
+    def engage(self) -> None: ...
+    def secured(self) -> bool: ...
+
+
+class WristTrackingError(RuntimeError):
+    """All six samples are valid. Stop tracking and transfer the load."""
+    def __init__(self, message, measured):
+        super().__init__(message)
+        self.measured = measured
+
+
 def feedback(motors, rows, target, zero):
     for i, motor in enumerate(motors):
         snap = motor.get_state_snapshot()
@@ -80,11 +95,14 @@ def feedback(motors, rows, target, zero):
             raise RuntimeError(f'J{i+1} 센서 각도 한계 · 실측 {math.degrees(st.pos):+.2f}°')
         if abs(st.pos-zero[i]) > .075:
             raise RuntimeError(f'J{i+1} 이동 한계 · 기준 대비 {math.degrees(st.pos-zero[i]):+.2f}°')
-        if abs(st.pos-target[i]) > .036:
-            raise RuntimeError(f'J{i+1} 추종 오차 · 목표 {math.degrees(target[i]-zero[i]):+.2f}°'
-                               f' / 실측 {math.degrees(st.pos-zero[i]):+.2f}°'
-                               f' / 차이 {math.degrees(target[i]-st.pos):+.2f}°')
         rows[i].update(q=st.pos, v=st.vel, torque=st.torq, target=float(target[i]))
+        if abs(st.pos-target[i]) > .036:
+            message = (f'J{i+1} 추종 오차 · 목표 {math.degrees(target[i]-zero[i]):+.2f}°'
+                       f' / 실측 {math.degrees(st.pos-zero[i]):+.2f}°'
+                       f' / 차이 {math.degrees(target[i]-st.pos):+.2f}°')
+            if i == 5 and len(motors)==6:
+                raise WristTrackingError(message, np.array([r['q'] for r in rows[:6]]) - zero)
+            raise RuntimeError(message)
     return np.array([r['q'] for r in rows[:6]]) - zero
 
 
@@ -165,8 +183,38 @@ def grip_only(motors, calibration, direction, cancelled, publish, rate):
     return '집게 정지 · 빈 집게 저속 시험'
 
 
-def run(motors, calibration, command, cancelled, report):
+def check_position(measured):
+    xyz = offset(measured)
+    if np.any(abs(xyz) > EXTENT + .004) or xyz[2] < -.004:
+        raise RuntimeError('그리퍼 실측 위치 범위 초과')
+    return xyz
+
+
+def transfer_load(axes, rows, zero, measured, support, cancelled, report):
+    """A latched stop, never a retry. Only valid feedback permits powered hold."""
+    check_position(measured)
+    target = zero + measured
+    support.engage()
+    last = time.monotonic()
+    while not support.secured():
+        now = time.monotonic()
+        if cancelled() or now-last > arm.MAX_GAP:
+            raise RuntimeError('지지 전환 중 긴급 정지')
+        last = now
+        tau = gravity(measured)
+        for i, motor in enumerate(axes):
+            if cancelled():
+                raise InterruptedError
+            motor.send_mit(float(target[i]), 0., KP[i], KD[i], float(tau[i]))
+        time.sleep(.012)
+        measured = feedback(axes, rows, target, zero)
+        report(rows, check_position(measured), '손목 추종 정지 · 하중 지지 확인 중')
+
+
+def run(motors, calibration, command, cancelled, report, *, support: LoadSupport | None = None):
     """Keep a measured pose between presses only while this operator is connected."""
+    if support is None or not support.ready():
+        raise RuntimeError('독립 하중 지지 장치 확인 필요')
     if gravity is None or not calibration:
         raise RuntimeError('실물 좌표 제어 준비 필요')
     first = arm.read(motors)
@@ -185,6 +233,7 @@ def run(motors, calibration, command, cancelled, report):
     goal = measured.copy()
     axes = motors[:6]
     armed = []
+    transferred = False
     jaw = Jaw(motors[6], zeros[6])
     if cancelled() or command()[0] != 'u':
         raise InterruptedError
@@ -204,6 +253,8 @@ def run(motors, calibration, command, cancelled, report):
                 raise InterruptedError
             if dt > arm.MAX_GAP:
                 raise RuntimeError('제어 주기 지연')
+            if not support.ready():
+                raise RuntimeError('하중 지지 장치 준비 신호 상실')
             last = now
             direction, rate = command()
             speed += max(-dt, min(dt, rate-speed))
@@ -249,13 +300,26 @@ def run(motors, calibration, command, cancelled, report):
             if not jaw.enabled:
                 rows[6].pop('target',None)
             jaw.check(rows[6])
-            measured = feedback(axes, rows, target, zero)
-            xyz = offset(measured)
-            if np.any(abs(xyz) > EXTENT + .004) or xyz[2] < -.004:
-                raise RuntimeError('그리퍼 실측 위치 범위 초과')
-            report(rows, xyz, info)
+            try:
+                measured = feedback(axes, rows, target, zero)
+            except WristTrackingError as error:
+                if ramp < 1 or cancelled():
+                    raise
+                jaw.release()
+                transfer_load(axes, rows, zero, error.measured, support, cancelled, report)
+                transferred = True
+                raise
+            report(rows, check_position(measured), info)
     finally:
+        # On hard faults or loss of power/communications the independent
+        # retainer must catch the load without relying on more servo commands.
         failed = []
+        if armed and not transferred:
+            try:
+                support.engage()
+                transferred = support.secured()
+            except Exception:
+                transferred = False
         try:
             jaw.release()
         except Exception:
@@ -267,3 +331,5 @@ def run(motors, calibration, command, cancelled, report):
                 failed.append(str(i+1))
         if failed:
             raise RuntimeError('모터 해제 확인 필요 · J' + ', J'.join(failed))
+        if armed and not transferred:
+            raise RuntimeError('비상 정지 · 독립 하중 지지 미확인')

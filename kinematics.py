@@ -28,7 +28,7 @@ def fk(q):
             R=R@Rotation.from_rotvec(a*q[i]).as_matrix()
     return p,R,np.vstack((np.cross(axes,p-np.array(origins)).T,np.array(axes).T))
 
-def move(q,op,metres):
+def move(q,op,metres,*,tolerance=1e-6):
     q=np.array(q,dtype=float)
     if q.shape!=(6,) or not np.all(np.isfinite(q)) or op not in DIR or not 0<metres<=.06:
         raise ValueError('위치 입력 확인 필요')
@@ -42,7 +42,7 @@ def move(q,op,metres):
     for _ in range(14):
         p,R,J=fk(result)
         error=np.r_[target-p,Rotation.from_matrix(R0@R.T).as_rotvec()]
-        if np.linalg.norm(error)<1e-6:
+        if np.linalg.norm(error)<tolerance:
             return result
         step=J.T@np.linalg.solve(J@J.T+1e-6*np.eye(6),error)
         result+=step/max(1,np.max(np.abs(step))/.045)

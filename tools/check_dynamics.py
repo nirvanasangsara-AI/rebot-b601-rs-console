@@ -2,6 +2,8 @@
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import mujoco as mj
@@ -49,6 +51,53 @@ class Dynamics(unittest.TestCase):
                 mj.mj_forward(self.model, data)
                 np.testing.assert_allclose(jog.gravity(data.qpos), data.qfrc_bias, atol=1e-5)
                 self.assertTrue(np.all(np.abs(data.qfrc_bias) < jog.LOAD))
+
+    def test_wrist_error_keeps_lift_during_support_transfer(self):
+        # Represent the continuous motor damping in MuJoCo's implicit solve.
+        # Sampling -Kd*v explicitly at 2 ms destabilises the low-inertia wrist.
+        model=bare_arm()
+        model.dof_damping[:]=jog.KD
+        data=mj.MjData(model)
+        data.qpos[:]=self.lifted().qpos
+        mj.mj_forward(model,data)
+        initial=data.qpos.copy()
+        target=initial.copy()
+        target[5]+=.04
+        rows=[{} for _ in initial]
+        class Axis:
+            def __init__(self,i):
+                self.i=i
+                self.force=0.
+            def get_state_snapshot(self):
+                return SimpleNamespace(feedback_age_s=0.)
+            def robstride_get_fault_report(self):
+                return 0,0
+            def get_state(self):
+                return SimpleNamespace(pos=data.qpos[self.i],vel=data.qvel[self.i],torq=self.force,
+                                       fault_code=0,t_mos=30.,t_rotor=30.)
+            def send_mit(self,q,v,kp,kd,tau):
+                self.q,self.v,self.kp,self.kd,self.force=q,v,kp,kd,tau
+        axes=[Axis(i) for i in range(6)]
+        zero=np.zeros(6)
+        with self.assertRaises(jog.WristTrackingError) as failure:
+            jog.feedback(axes,rows,target,zero)
+        samples=[]
+        def step(seconds):
+            for _ in range(round(seconds/model.opt.timestep)):
+                for m in axes:
+                    i=m.i
+                    self.assertEqual(m.kd,model.dof_damping[i])
+                    data.qfrc_applied[i]=m.force+m.kp*(m.q-data.qpos[i])+m.kd*m.v
+                mj.mj_step(model,data)
+                samples.append(jog.offset(data.qpos)[2])
+        retainer=SimpleNamespace(engage=lambda:None,secured=lambda:data.time>=.3)
+        with patch.object(jog,'time',SimpleNamespace(sleep=step,monotonic=lambda:data.time)):
+            jog.transfer_load(axes,rows,zero,failure.exception.measured,retainer,
+                              lambda:False,lambda *_:None)
+        self.assertGreaterEqual(data.time,.3)
+        self.assertGreaterEqual(len(samples),150)
+        np.testing.assert_allclose(samples,jog.offset(initial)[2],atol=1e-6)
+        np.testing.assert_allclose(initial,data.qpos,atol=1e-6)
 
     def test_torque_loss_removes_support(self):
         data = self.lifted()

@@ -2,7 +2,7 @@
 import argparse
 import copy
 import json
-import math
+import kinematics as ik
 import time
 import threading
 from pathlib import Path
@@ -79,13 +79,30 @@ def calibrate(op):
         busy.release()
 
 
-def simulate(q, direction, rate):
-    # Faster playback consumes more simulated time, never a higher motor rate.
-    if direction not in jog.CARTESIAN or not 1 <= rate <= 3:
-        raise ValueError('모의 속도 또는 방향 오류')
-    count=math.ceil(3*rate)
-    for _ in range(count):
-        q=jog.advance(q,direction,.06*rate/count,1.)
+SIM_SPEED = .080  # metres per second of simulated time
+
+
+def simulate(q, direction, rate, seconds=.06):
+    # Virtual tool translation only. Never pass these targets to the hardware.
+    q=np.asarray(q,dtype=float)
+    if (direction not in jog.CARTESIAN or not 3 <= rate <= 12 or not 0 < seconds <= .1
+            or q.shape!=(6,) or not np.all(np.isfinite(q)) or np.any(q<ik.LOW) or np.any(q>ik.HIGH)):
+        raise ValueError('모의 위치 또는 속도 오류')
+    remaining=SIM_SPEED*seconds*rate
+    while remaining>1e-7:
+        step=min(.002,remaining)
+        while step>=.00001:
+            try:
+                candidate=ik.move(q,direction,step,tolerance=1e-10)
+                if np.max(abs(candidate-q)) <= np.radians(3):
+                    q=candidate
+                    remaining-=step
+                    break
+            except ValueError:
+                pass
+            step*=.5
+        else:
+            break
     return q
 
 
@@ -283,9 +300,12 @@ class Handler(SimpleHTTPRequestHandler):
                 direction=payload['dir']
                 if q.shape!=(6,) or not np.all(np.isfinite(q)) or direction not in jog.CARTESIAN:
                     raise ValueError
-                rate=float(payload.get('rate',1))
-                q=simulate(q,direction,rate)
-                result=dict(q=np.degrees(q).tolist(),xyz=np.round(jog.offset(q)*1000,2).tolist())
+                rate=float(payload.get('rate',3))
+                seconds=float(payload.get('seconds',.06))
+                start=q
+                q=simulate(start,direction,rate,seconds)
+                result=dict(q=np.degrees(q).tolist(),xyz=np.round(jog.offset(q)*1000,2).tolist(),
+                            limit=np.array_equal(q,start))
                 self.send_response(200)
                 self.send_header('Content-Type','application/json')
                 self.end_headers()

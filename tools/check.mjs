@@ -23,11 +23,11 @@ try{
  const joint=()=>page.locator('.meters strong').allTextContents()
  const original=await joint()
  const slider=page.locator('#rate')
- assert.equal(await slider.inputValue(),'2.25')
- await slider.press('End')
  assert.equal(await slider.inputValue(),'3')
+ await slider.press('End')
+ assert.equal(await slider.inputValue(),'12')
  await btn('시뮬레이션').click()
- assert.equal(await slider.inputValue(),'2.25')
+ assert.equal(await slider.inputValue(),'3')
  for(const i of [0,1]){
   await page.locator('.demos button').nth(i).click()
   await page.waitForFunction(()=>document.querySelector('.meters strong:last-of-type')&&Math.abs(parseFloat(document.querySelectorAll('.meters strong')[5].innerText))>.4)
@@ -38,13 +38,23 @@ try{
  assert.ok(original.every(a=>parseFloat(a)===0))
  assert.equal(await page.locator('.pad button').count(),5)
  assert.equal(await btn('앞 ↑').isDisabled(),true)
+ let lifted
  for(const text of ['↑ 위로','앞 ↑','뒤 ↓','← 왼쪽','오른쪽 →','↓ 아래로','손목 ＋']){
   const cur=await joint()
   const b=btn(text);await b.hover();await page.mouse.down()
   await page.waitForFunction(a=>[...document.querySelectorAll('.meters strong')].some((el,i)=>el.innerText!==a[i]),cur,{timeout:4000})
-  if(text==='↑ 위로')await page.waitForFunction(()=>!document.querySelector('.pad button').disabled,undefined,{timeout:7500})
+  if(text==='↑ 위로')await page.waitForFunction(()=>parseFloat(document.querySelectorAll('.meters strong')[1].innerText)>27,undefined,{timeout:7500})
+  if(text==='앞 ↑')await page.waitForFunction(()=>parseFloat(document.querySelectorAll('.meters strong')[1].innerText)>90,undefined,{timeout:7500})
   await page.mouse.up()
   const stopped=await joint()
+  const track=(await page.locator('.readout').innerText()).match(/-?[0-9.]+/g).map(Number)
+  if(text==='↑ 위로')lifted=track[2]
+  if(text==='앞 ↑'){
+   assert.ok(track[0]>150)
+   assert.equal(track[2],lifted)
+   assert.ok([1,2,3].every(i=>Math.abs(parseFloat(cur[i])-parseFloat(stopped[i]))>2))
+   await page.screenshot({path:'screens/extended.png',fullPage:true})
+  }
   await page.waitForTimeout(220)
   assert.deepEqual(await joint(),stopped)
  }

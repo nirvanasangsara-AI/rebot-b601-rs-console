@@ -6,8 +6,8 @@ import Camera from './Camera.jsx'
 import Scene from './Scene.jsx'
 import './style.css'
 const HOME=[0,0,0,0,0,0]
-const SIM_RATE=2.25
-const SIM_MAX=3
+const SIM_RATE=3
+const SIM_MAX=12
 const post=async data=>{
  const r=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:data.op==='stop',signal:AbortSignal.timeout(['verify','calibrate'].includes(data.op)?12000:1800)})
  if(!r.ok)throw Error(r.status)
@@ -27,11 +27,11 @@ function App(){
  const lift=live?s.xyz?.[2]??0:xyz[2]
  const canJog=live?(holding||(ready&&s.cartesian&&!s.active)):true
  const blocked=live&&!holding&&!ready
- const hint=s.inspection&&live?s.reason:holding&&s.message?.includes('한계')?s.message:live&&!s.cartesian?'실물 다관절 시험 보류 · 지지 장치 점검 필요':blocked?s.reason||'실물 잠금':lift<5?'먼저 ↑ 위로를 길게 누르세요 · 5 mm부터 전후·좌우 이동':live?'손을 떼면 위치 유지 · 정지 시 모터 해제':'누르는 동안 이동합니다.'
+ const hint=!live&&message.startsWith('모의 이동 끝')?message:s.inspection&&live?s.reason:holding&&s.message?.includes('한계')?s.message:live&&!s.cartesian?'실물 다관절 시험 보류 · 지지 장치 점검 필요':blocked?s.reason||'실물 잠금':lift<5?'먼저 ↑ 위로를 길게 누르세요 · 5 mm부터 전후·좌우 이동':live?'손을 떼면 위치 유지 · 정지 시 모터 해제':'누르는 동안 이동합니다.'
  const [rate,speed]=useState(SIM_RATE),rateRef=useRef(SIM_RATE)
- const maxRate=live?1.5:SIM_MAX
+ const minRate=live?1:SIM_RATE,maxRate=live?1.5:SIM_MAX
  function changeRate(value){
-  rateRef.current=Math.min(maxRate,Math.max(1,value))
+  rateRef.current=Math.min(maxRate,Math.max(minRate,value))
   speed(rateRef.current)
  }
  function switchMode(next){
@@ -133,7 +133,7 @@ function App(){
   say(demo?'시연 재생 중':'수동 이동 중')
   c.timer=setInterval(async()=>{
    if(c.wait)return
-   const now=performance.now();t+=(now-last)*rateRef.current/1000;last=now
+   const now=performance.now(),seconds=Math.min(.09,(now-last)/1000);t+=seconds*rateRef.current;last=now
    if(grip){
     const next=Math.min(4,Math.max(0,jaw+sign*1.5*t))
     setJaw(next)
@@ -146,11 +146,15 @@ function App(){
     if(t>=(demo?6:2))end(demo?'시뮬레이션 왕복 완료':'한 번의 이동 한도',false)
    }else{
     c.wait=true
-    try{const next=await post({op:'plan',q:q.current,dir:op,rate:rateRef.current});if(cmd.current===c){position(next.q);setXYZ(next.xyz)}}
-    catch{if(cmd.current===c)end('위치 한계 · 위로 또는 반대 방향으로 이동하세요',false)}
+    try{
+     const next=await post({op:'plan',q:q.current,dir:op,rate:rateRef.current,seconds})
+     if(cmd.current!==c)return
+     if(next.limit)return end('모의 이동 끝 · '+({f:'앞',b:'뒤',u:'위',d:'아래',l:'왼쪽',r:'오른쪽'}[op])+' 방향으로 더 이동할 수 없습니다.',false)
+     position(next.q);setXYZ(next.xyz)
+    }catch{if(cmd.current===c)end('모의 위치 계산 실패 · 로컬 서버를 확인하세요',false)}
     finally{c.wait=false}
    }
-  },jog?60:25)
+  },jog?30:25)
  }
  function held(op,label,disabled=false){
   const release=()=>{
@@ -185,16 +189,16 @@ function App(){
  <div className="layout"><section className="panel controls">
  <h2><Play/> 저속 시연 <small>손목 · 3° 왕복 / {Number((6/rate).toFixed(1))}초</small></h2>
  <div className="demos">{['one','two'].map((op,i)=><button key={op} className={active===op?'on':''} disabled={!!active||!!s.active||(live&&!ready)} onClick={()=>start(op)}><b>{i+1}</b>{i?<RotateCw/>:<RotateCcw/>}{i?'＋ 방향':'− 방향'}</button>)}</div>
- <div className="slider"><label htmlFor="rate">{live?'실물 속도':'모의 속도'} <b>{rate.toFixed(2)}배</b></label>
- <input id="rate" type="range" min="1" max={maxRate} step=".01" value={rate} onChange={e=>changeRate(Number(e.target.value))}/>
- <div><small>최저 · 6초</small><small>시연 최대 목표 {(Math.PI*3*rate/6).toFixed(2)}°/초</small><small>최고 · {6/maxRate}초</small></div></div>
+ <div className="slider"><label htmlFor="rate">{live?'실물 속도':'모의 재생 속도'} <b>{rate.toFixed(2)}배</b></label>
+ <input id="rate" type="range" min={minRate} max={maxRate} step={live ? .01 : .25} value={rate} onChange={e=>changeRate(Number(e.target.value))}/>
+ <div><small>최저 {minRate}배</small><small>손목 최대 {(Math.PI*3*rate/6).toFixed(2)}°/초</small><small>최고 {maxRate}배</small></div></div>
  <h2><Gamepad2/> 수동 운전 <small>누르는 동안 이동</small></h2>
  <p className="hint" role="status">{hint}</p>
  <div className="pad">{dirs.map(([k,label])=>k?held(k,label,!canJog||lift<5):<button className="halt" key="halt" onClick={stop}>정지</button>)}</div>
- <div className="pair">{held('u','↑ 위로',!canJog)}{held('d','↓ 아래로',!canJog||lift<=0)}</div>
+ <div className="pair">{held('u','↑ 위로',!canJog)}{held('d','↓ 아래로',!canJog||(live?lift<=0:angles.every(a=>Math.abs(a)<.001)))}</div>
  <div className="pair">{held('minus',<><RotateCcw/>손목 −</>,blocked)}{held('plus',<><RotateCw/>손목 ＋</>,blocked)}</div>
  <div className="pair">{held('open','집게 열기',blocked)}{held('close','집게 닫기',blocked)}</div>
- <p>좌우는 집게 방향을 유지해 옆으로 이동합니다.<br/>손목은 집게를 돌립니다. 집게 모터 {aperture.toFixed(2)}°</p>
+ <p>앞뒤·좌우는 집게 높이와 방향을 유지합니다.<br/>손목은 집게를 돌립니다. 집게 모터 {aperture.toFixed(2)}°</p>
  </section>
  <section className="panel monitor"><div className="tabs">{['한팔 보기','카메라','발표 노트','개발 이력'].map((a,i)=>{const I=[Box,Video,FileText,History][i];return <button key={i} className={tab===i?'tab':''} onClick={()=>show(i)}><I/>{a}</button>})}</div>
  <div hidden={tab!==0}><Scene angles={pose} jaw={aperture} live={live} stale={live&&!measured.length}/></div>
