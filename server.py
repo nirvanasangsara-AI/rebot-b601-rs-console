@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+import math
 import time
 import threading
 from pathlib import Path
@@ -13,6 +14,8 @@ import jog
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
+SERVICE_LOCK = ROOT / '.local' / 'service-lock'
+LOCK_REASON = '실물 점검 잠금 · 팔 낙하 원인과 지지 상태 확인 필요'
 clock = time.monotonic
 lock = threading.RLock()
 busy = threading.Lock()
@@ -48,7 +51,7 @@ def expired():
 
 
 def calibrate(op):
-    if not hardware or not busy.acquire(False):
+    if not hardware or SERVICE_LOCK.exists() or not busy.acquire(False):
         return 409
     try:
         with lock:
@@ -76,6 +79,16 @@ def calibrate(op):
         busy.release()
 
 
+def simulate(q, direction, rate):
+    # Faster playback consumes more simulated time, never a higher motor rate.
+    if direction not in jog.CARTESIAN or not 1 <= rate <= 3:
+        raise ValueError('모의 속도 또는 방향 오류')
+    count=math.ceil(3*rate)
+    for _ in range(count):
+        q=jog.advance(q,direction,.06*rate/count,1.)
+    return q
+
+
 def jog_status(rows, xyz, message):
     with lock:
         publish(rows, 0)
@@ -89,6 +102,8 @@ def jog_input():
 
 def run(name):
     try:
+        if SERVICE_LOCK.exists() or (name=='jog' and not snapshot()['cartesian']):
+            raise InterruptedError
         with arm.bus() as motors:
             if name == 'jog':
                 jog.run(motors, state['cal'], jog_input, expired, jog_status)
@@ -127,7 +142,10 @@ def probe():
                 state.update(phase='대기', message='모터 7개 응답')
     except Exception:
         with lock:
-            state.update(rows=[], calibrated=False, phase='연결 대기', message='USB-C 연결과 로봇 전원을 확인하세요')
+            if SERVICE_LOCK.exists():
+                state.update(rows=[], calibrated=False, phase='점검')
+            else:
+                state.update(rows=[], calibrated=False, phase='연결 대기', message='USB-C 연결과 로봇 전원을 확인하세요')
     finally:
         busy.release()
 
@@ -140,7 +158,13 @@ def snapshot():
         reason = arm.guard(rows)
         if not state['calibrated'] or not state['cal']:
             reason = reason or ('정지 원인과 저장 기준 확인 필요' if state['cal'] else '영점 보정 필요')
-        return {**state, 'rows':rows, 'hardware':hardware, 'cartesian':hardware and jog.gravity is not None,
+        locked = hardware and SERVICE_LOCK.exists()
+        if locked:
+            reason = LOCK_REASON
+        # No release-qualified physical lift backend. Offline tests still
+        # exercise the controller, including the effects of losing support.
+        return {**state, 'rows':rows, 'hardware':hardware, 'cartesian':False,
+                'inspection':locked, 'calibrated':state['calibrated'] and not locked,
                 'reason':reason,
                 'fresh':round(clock()-last_read,2) if rows else None}
 
@@ -172,11 +196,11 @@ def control(data):
         fresh=type(stamp) is int and abs(time.time()*1000-stamp)<250
         requested=data.get('dir')
         if op == 'beat':
-            if ident != state['active'] or expired():
+            if ident != state['active'] or not fresh or expired():
                 return 409
             if state['jogging']:
                 seq=data.get('seq')
-                if (type(seq) is not int or not fresh or not isinstance(requested,str)
+                if (type(seq) is not int or not isinstance(requested,str)
                         or (requested and requested not in jog.DIRECTIONS)):
                     return 409
                 if seq <= jog_seq:
@@ -188,6 +212,8 @@ def control(data):
             last_beat=now
             return 200
         is_jog = op == 'jog'
+        if is_jog and not snapshot()['cartesian']:
+            return 423
         if (data.get('profile') != 4 or not isinstance(op,str) or (not is_jog and op not in ACTIONS and op not in jog.GRIP)
                 or ident in recent or not fresh or data.get('clear') is not True
                 or (is_jog and (requested != 'u' or jog.gravity is None))
@@ -258,8 +284,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if q.shape!=(6,) or not np.all(np.isfinite(q)) or direction not in jog.CARTESIAN:
                     raise ValueError
                 rate=float(payload.get('rate',1))
-                for _ in range(3):
-                    q=jog.advance(q,direction,.02,rate)
+                q=simulate(q,direction,rate)
                 result=dict(q=np.degrees(q).tolist(),xyz=np.round(jog.offset(q)*1000,2).tolist())
                 self.send_response(200)
                 self.send_header('Content-Type','application/json')
@@ -286,10 +311,11 @@ if __name__ == '__main__':
     http.authority=f'127.0.0.1:{opts.port}'
     if hardware:
         state['cal']=calibration.load()
-        try:
-            jog.initialize()
-        except Exception:
-            print('실물 좌표 제어 비활성 · Seeed RS 중력 모델 확인 필요',flush=True)
+        # Do not load the experimental lift controller on a physical bus.
+        # Its fault exit releases the load. Offline dynamics tests only.
+        if SERVICE_LOCK.exists():
+            state['phase']='점검'
+            print(LOCK_REASON,flush=True)
         import fcntl
         old=ROOT/'.local'/'events.json'
         if old.exists():

@@ -76,8 +76,14 @@ def feedback(motors, rows, target, zero):
             raise RuntimeError(f'J{i+1} 부하 확인 필요')
         if abs(st.vel) > .24:
             raise RuntimeError(f'J{i+1} 속도 한계 초과')
-        if abs(st.pos) > .26 or abs(st.pos-zero[i]) > .075 or abs(st.pos-target[i]) > .036:
-            raise RuntimeError(f'J{i+1} 이동 한계 또는 추종 오차')
+        if abs(st.pos) > .26:
+            raise RuntimeError(f'J{i+1} 센서 각도 한계 · 실측 {math.degrees(st.pos):+.2f}°')
+        if abs(st.pos-zero[i]) > .075:
+            raise RuntimeError(f'J{i+1} 이동 한계 · 기준 대비 {math.degrees(st.pos-zero[i]):+.2f}°')
+        if abs(st.pos-target[i]) > .036:
+            raise RuntimeError(f'J{i+1} 추종 오차 · 목표 {math.degrees(target[i]-zero[i]):+.2f}°'
+                               f' / 실측 {math.degrees(st.pos-zero[i]):+.2f}°'
+                               f' / 차이 {math.degrees(target[i]-st.pos):+.2f}°')
         rows[i].update(q=st.pos, v=st.vel, torque=st.torq, target=float(target[i]))
     return np.array([r['q'] for r in rows[:6]]) - zero
 

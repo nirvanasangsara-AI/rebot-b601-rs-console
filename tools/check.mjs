@@ -22,6 +22,12 @@ try{
  await page.setViewportSize({width:1280,height:900})
  const joint=()=>page.locator('.meters strong').allTextContents()
  const original=await joint()
+ const slider=page.locator('#rate')
+ assert.equal(await slider.inputValue(),'2.25')
+ await slider.press('End')
+ assert.equal(await slider.inputValue(),'3')
+ await btn('시뮬레이션').click()
+ assert.equal(await slider.inputValue(),'2.25')
  for(const i of [0,1]){
   await page.locator('.demos button').nth(i).click()
   await page.waitForFunction(()=>document.querySelector('.meters strong:last-of-type')&&Math.abs(parseFloat(document.querySelectorAll('.meters strong')[5].innerText))>.4)
@@ -57,7 +63,7 @@ try{
  await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
  assert.ok(await page.locator('select').last().locator('option').nth(1).evaluate(el=>el.disabled))
  // Drop telemetry at the end of a mocked motion. Never bind this check to the physical server.
- let missing=false,active='',jogging=false
+ let missing=false,active='',jogging=false,inspection=false
  const commands=[]
  const reply=async route=>{
   const req=route.request(),body=req.postDataJSON?.()
@@ -67,13 +73,15 @@ try{
   if(body?.op==='beat'&&!jogging&&body.dir==='one'){missing=true;active=''}
   const rows=missing?[]:Array.from({length:7},(_,i)=>({q:(i+1)*.01}))
   if(jogging)rows.forEach(r=>r.target=r.q+.01)
-  await route.fulfill({json:{profile:4,calibrated:true,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
+  await route.fulfill({json:{profile:4,inspection,calibrated:!inspection,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
  }
  await page.route('**/api/control',reply)
  await page.route('**/api/status',reply)
  await btn('한팔 보기').click()
  page.on('dialog',d=>d.accept())
  await btn('실물 구동').click({timeout:6000})
+ assert.equal(await slider.inputValue(),'1')
+ assert.equal(await slider.getAttribute('max'),'1.5')
  for(const [name,dir] of [['↑ 위로','u'],['앞 ↑','f'],['뒤 ↓','b'],['← 왼쪽','l'],['오른쪽 →','r'],['↓ 아래로','d'],['손목 −','minus'],['손목 ＋','plus'],['집게 열기','open'],['집게 닫기','close']]){
   const last=commands.length
   await btn(name).hover({timeout:3000});await page.mouse.down()
@@ -93,6 +101,11 @@ try{
  await page.getByText(/마지막 실측 자세/).waitFor({timeout:5000})
  assert.deepEqual(await joint(),before)
  assert.ok(await canvas.evaluate(el=>el===document.querySelector('canvas')&&document.querySelectorAll('canvas').length===1))
+ inspection=true;missing=false
+ await btn('시뮬레이션').click()
+ await page.getByText(/실물 운전과 영점 저장이 잠겼습니다/).waitFor({timeout:4000})
+ assert.equal(await btn('실물 구동').isDisabled(),true)
+ assert.equal(await btn('현재 자세로 영점 저장').count(),0)
  assert.deepEqual(errors,[])
  console.log('OK: 4 viewports, simulated motion, mocked live direction/roll/jaw, hold/release, Esc, stale readings, notes and camera')
 }finally{await browser.close()}

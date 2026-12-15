@@ -95,6 +95,34 @@ class TestJog(unittest.TestCase):
                     self.drive([(4,'u')])
                 self.assertFalse(any(m.enabled for m in self.axes))
 
+    def test_release_holds_until_cancel_then_support_is_lost(self):
+        # This reproduces the hazard, it does not qualify the model for live use.
+        with self.assertRaises(InterruptedError):
+            self.drive([(4.,'u'),(4.5,'')])
+        self.assertGreater(self.path[-1][1][2],jog.LIFT)
+        self.assertFalse(any(m.enabled for m in self.axes))
+        self.assertFalse(server.snapshot()['cartesian'])
+
+    def test_fault_after_lift_cuts_all_torque(self):
+        original=self.sleep
+        def inject(dt):
+            original(dt)
+            if self.t>4.:
+                self.axes[5].state.pos+=.04
+        self.now.sleep=inject
+        with self.assertRaisesRegex(RuntimeError,'J6 추종 오차'):
+            self.drive([(4.5,'u')])
+        self.assertGreater(self.path[-1][1][2],jog.LIFT)
+        self.assertFalse(any(m.enabled for m in self.axes))
+        self.assertFalse(server.snapshot()['cartesian'])
+
+    def test_distinct_limit_and_tracking_failure(self):
+        zero=np.array(self.zeros[:6])
+        for delta,cause in ((.04,'추종 오차.*목표.*실측.*차이'),(.08,'이동 한계'),(.30,'센서 각도 한계')):
+            self.axes[5].state.pos=zero[5]+delta
+            with self.assertRaisesRegex(RuntimeError,'J6 '+cause):
+                jog.feedback(self.axes[:6],self.read(self.axes),zero,zero)
+
     def test_stale_feedback(self):
         self.axes[2].age=.09
         with self.assertRaisesRegex(RuntimeError,'J3'):
@@ -118,6 +146,36 @@ class TestJog(unittest.TestCase):
         self.assertFalse(any(m.commands for m in self.axes[:6]))
         self.assertGreater(max(self.axes[6].commands),self.zeros[6]+.01)
         self.assertAlmostEqual(self.axes[6].state.pos,self.zeros[6],delta=.001)
+
+    def test_inspection_prevents_motion_and_rezero(self):
+        status=dict(server.state,calibrated=True,cal={'zero':self.zeros},rows=self.read(self.axes))
+        with patch.multiple(server,hardware=True,state=status,last_read=server.clock(),SERVICE_LOCK=Path(__file__)),patch.object(arm,'bus') as bus:
+            self.assertTrue(server.snapshot()['inspection'])
+            self.assertFalse(server.snapshot()['calibrated'])
+            for op in ('verify','calibrate','one','two','minus','plus','open','close'):
+                self.assertEqual(server.control(dict(op=op,id='offline-lock',at=int(time.time()*1000),
+                                                     profile=4,dir='u',clear=True,confirmed=True)),409)
+            bus.assert_not_called()
+
+    def test_no_live_lift_even_with_valid_calibration_and_model(self):
+        rows=self.read(self.axes)
+        status=dict(server.state,calibrated=True,cal={'zero':self.zeros},rows=rows)
+        with patch.multiple(server,hardware=True,state=status,last_read=server.clock(),SERVICE_LOCK=Path(__file__).with_suffix('.absent')),patch.object(jog,'gravity',lambda _:np.zeros(6)),patch.object(arm,'bus') as bus:
+            self.assertFalse(server.snapshot()['cartesian'])
+            self.assertEqual(server.control(dict(op='jog',dir='u',id='locked-lift',clear=True,
+                                                 at=int(time.time()*1000),profile=4)),423)
+            bus.assert_not_called()
+
+    def test_simulation_rate_is_isolated(self):
+        for rate in (1.,1.5,2.25,3.):
+            p=jog.offset(server.simulate(np.zeros(6),'u',rate))
+            self.assertAlmostEqual(p[2],.0025*.06*rate,delta=1e-6)
+        for rate in (2.25,3.,float('nan'),float('inf')):
+            self.assertEqual(server.control(dict(op='one',rate=rate)),400)
+            self.assertEqual(server.control(dict(op='beat',rate=rate)),400)
+        for rate in (.9,3.01,float('nan')):
+            with self.assertRaises(ValueError):
+                server.simulate(np.zeros(6),'u',rate)
 
     def test_late_input_and_timeout(self):
         ident='offline-test'
