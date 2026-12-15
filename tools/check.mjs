@@ -21,6 +21,13 @@ try{
   const over=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)
   assert.ok(over<=0,'overflow '+width+': '+over)
   await page.screenshot({path:'screens/'+width+'.png',fullPage:true})
+  for(const [name,key] of [['실측 전용','inspect'],['캘리브레이션','calibration']]){
+   await btn(name).click()
+   assert.equal(await btn(name).getAttribute('aria-pressed'),'true')
+   if(site)assert.equal(await page.locator('.stationLink').getAttribute('href'),'http://127.0.0.1:8617/#'+key)
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+   await btn('시뮬레이션').click()
+  }
  }
  await page.setViewportSize({width:1280,height:900})
  const joint=()=>page.locator('.meters strong').allTextContents()

@@ -22,8 +22,11 @@ const post=async data=>{
 const dirs=[['f','앞 ↑'],['l','← 왼쪽'],['','정지'],['r','오른쪽 →'],['b','뒤 ↓']]
 const xyzText=v=>v?'앞 '+v[0].toFixed(1)+'　왼쪽 '+v[1].toFixed(1)+'　위 '+v[2].toFixed(1)+' mm':''
 function App(){
- const [s,status]=useState({rows:[]}),[view,mode]=useState('sim'),[tab,show]=useState(0)
- const live=view!=='sim',readOnly=view==='inspect'
+ const [s,status]=useState({rows:[]}),[view,mode]=useState(()=>['#inspect','#calibration'].includes(location.hash)?location.hash.slice(1):'sim'),[tab,show]=useState(0)
+ const stationTab=view==='inspect'||view==='calibration'
+ const stationLabel=view==='calibration'?'캘리브레이션':'실측 전용'
+ const localLink='http://127.0.0.1:8617/#'+view
+ const live=view!=='sim',readOnly=stationTab
  const [angles,set]=useState(HOME),[message,say]=useState('시뮬레이션 대기'),[active,mark]=useState('')
  const [note,edit]=useState(localStorage.getItem('talk')||speech)
  const cmd=useRef(null),state=useRef(s),q=useRef(HOME)
@@ -44,7 +47,7 @@ function App(){
  function switchMode(next){
   if(cmd.current)return
   rateRef.current=next?1:SIM_RATE
-  speed(rateRef.current);mode(next==='inspect'?'inspect':next?'drive':'sim')
+  speed(rateRef.current);mode(typeof next==='string'?next:next?'drive':'sim')
  }
  const [calBusy,calWait]=useState(false),calRef=useRef(false)
  const lastLive=useRef(null),lastGrip=useRef(0)
@@ -217,15 +220,25 @@ function App(){
  const aperture=live?lastGrip.current:jaw
  const stop=()=>end('정지')
  return <main>
- <header><div className="brand"><Bot/> reBot <span>B601-RS</span></div><div className="row">{presentation?<span className="good"><Box size={16}/> 발표용 모의</span>:<span className={s.rows.length?'good':'muted'}><Radio size={16}/> {s.rows.length?'모터 7 / 7':'연결 대기'}</span>}<button className="icon" title="전체 화면" onClick={()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}><Maximize size={18}/></button><button className="stop" onClick={stop}><Square size={15} fill="currentColor"/>정지 <small>Esc</small></button></div></header>
+ <header><div className="brand"><Bot/> reBot <span>B601-RS</span></div><div className="row">{presentation?<span className="good"><Box size={16}/> 공개 콘솔</span>:<span className={s.rows.length?'good':'muted'}><Radio size={16}/> {s.rows.length?'모터 7 / 7':'연결 대기'}</span>}<button className="icon" title="전체 화면" onClick={()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}><Maximize size={18}/></button><button className="stop" onClick={stop}><Square size={15} fill="currentColor"/>정지 <small>Esc</small></button></div></header>
  <div className="top"><h1>로봇 암 제어</h1><div className="switch">
  <button disabled={!!active||holding||calBusy} className={!live?'selected':''} onClick={()=>{switchMode(false);position(HOME);say('시뮬레이션 대기')}}>시뮬레이션</button>
- {!presentation&&(s.hardware||readOnly)&&<button disabled={!!active||holding||calBusy||!!s.active} aria-pressed={readOnly} className={readOnly?'selected':''} onClick={()=>{switchMode('inspect');show(0);say('실측 전용')}}>실측 전용</button>}
+ {['inspect','calibration'].map(key=><button key={key} disabled={!!active||holding||calBusy||!!s.active} aria-pressed={view===key} className={view===key?'selected':''} onClick={()=>{switchMode(key);show(0)}}>{key==='inspect'?'실측 전용':'캘리브레이션'}</button>)}
  {!presentation&&<button disabled={!ready||!!active||calBusy||holding} className={view==='drive'?'selected':''} onClick={()=>{if(confirm('수동 운전은 팔 6축과 집게를 움직입니다. 팔의 낙하 방지 받침과 비상 정지 수단, 빈 집게, 주변과 가동 범위, 다른 제어 앱 종료를 확인하세요. 정지·통신 단절 시 모터가 해제되며 팔이 내려올 수 있습니다.')){switchMode(true);say('실물 조작 준비 · 저속')}}}>실물 구동</button>}
  </div></div>
- {!presentation&&s.hardware&&<details className="zero" open={calBusy||!s.calibrated}>
+ {stationTab&&(presentation||!s.hardware)&&<section className="panel station">
+ <h2>{view==='inspect'?<Radio/>:<RotateCcw/>}{stationLabel}</h2>
+ <p>{view==='inspect'?'J1~J6와 집게의 엔코더 각도, 전류와 저장 기준 편차를 확인합니다.':'접힌 기준 자세에서 빈 집게와 손목 정렬을 확인한 뒤 저장값을 재검사합니다. 재검사는 영점을 변경하지 않습니다.'}</p>
+ {view==='calibration'&&<a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 기준 자세 보기 ↗</a>}
+ <p>{presentation?'이 컴퓨터에서 USB-CAN과 로컬 서버를 연결한 뒤 아래 버튼을 누르세요. 공개 페이지는 모터에 접근하지 않습니다.':'이 서버에서 장치 계측을 사용할 수 없습니다. USB 연결과 실측 서버 실행 상태를 확인하세요.'}</p>
+ {presentation&&<a className="stationLink" href={localLink} target="_blank" rel="noreferrer">이 컴퓨터에서 {stationLabel} 열기 ↗</a>}
+ <a target="_blank" rel="noreferrer" href="https://github.com/nirvanasangsara-AI/rebot-b601-rs-console/blob/main/HANDOFF.md">팀원용 설치·연결 안내 ↗</a>
+ </section>}
+ {!presentation&&s.hardware&&<details className="zero" open={stationTab||calBusy||!s.calibrated}>
+
  <summary>{s.inspection?s.reason:calBusy?'영점 측정 중 · 움직이지 마세요':s.calibrated?'영점 확인 완료':'실물 잠금 · 기준 자세를 확인하세요'}{s.calibrated&&s.cal&&<small>　재측정 차이 {s.cal.error.toFixed(3)}°</small>}</summary>
  {s.inspection?<p>실물 운전과 영점 저장이 잠겼습니다. 모터가 해제되면 팔이 내려올 수 있습니다. {s.cal?'저장 시각 '+s.cal.stamp+' · 맥북 기준 ±'+s.referenceDeg+'°':'이 컴퓨터에 저장 기준 없음 · 엔코더 원시 각도 표시'}</p>:<p>팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫으세요. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 영점 사진</a> · {s.cal?'저장 시각 '+s.cal.stamp+' · 표시 각도는 저장 기준과의 차이입니다.':'맥북 기준만 저장합니다.'}</p>}
+ {view==='calibration'&&<p>저장 기준과 자세를 비교합니다. 재검사로 모터 영점은 바뀌지 않습니다. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 기준 자세 ↗</a></p>}
  {readOnly&&s.cal&&<div className="alignment">
  {!fresh?<strong>{calBusy?'재검사 중':'실측 상태 확인 중 · 조정 중지'}</strong>:
  pending.length===0?<strong className="match">현재 7축 모두 기준 안 · 운전 잠금은 별도 점검 필요</strong>:
@@ -250,8 +263,8 @@ function App(){
  {s.inspection&&s.cal&&<div className="pair">
  <button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('compare')}>{calBusy?'측정 중…':'저장값 재검사 · 읽기 전용'}</button>
  </div>}
- {!s.inspection&&<div className="pair">{s.cal&&<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('verify')}>저장값 확인 후 잠금 해제</button>}<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('calibrate')}>현재 자세로 영점 저장</button></div>}<p>{s.inspection&&s.events?.length?'이전 기록 (실시간 값과 별개) '+s.events[0][0]+' · ':''}{s.message}</p></details>}
- <div className="layout"><section className="panel controls">
+ {view==='calibration'&&!s.inspection&&<div className="pair">{s.cal&&<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('verify')}>저장값 확인 후 잠금 해제</button>}<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('calibrate')}>현재 자세로 영점 저장</button></div>}<p>{s.inspection&&s.events?.length?'이전 기록 (실시간 값과 별개) '+s.events[0][0]+' · ':''}{s.message}</p></details>}
+ <div className="layout" hidden={stationTab&&(presentation||!s.hardware)}><section className="panel controls">
  <h2><Play/> {live?'저속 시연':'모의 시연'} <small>손목 · {live?'3':'최대 '+SIM_DEMO_ANGLE}° 왕복 / {Number((6/rate).toFixed(1))}초</small></h2>
  <div className="demos">{['one','two'].map((op,i)=><button key={op} className={active===op?'on':''} disabled={!!active||!!s.active||blocked||holding} onClick={()=>start(op)}><b>{i+1}</b>{i?<RotateCw/>:<RotateCcw/>}{i?'＋ 방향':'− 방향'}</button>)}</div>
  {!live&&<button className="homePreview" disabled={!!active||!!s.active||calBusy} onClick={returnPreview}><RotateCcw/>모의 영점 복귀</button>}
@@ -275,7 +288,7 @@ function App(){
  {live&&tracking.length>0&&<table className="tracking"><thead><tr><th>{holding?'영점 기준':roll?.base!=null?'시작점 기준':'영점 기준'}</th><th>목표</th><th>실측</th><th>차이</th></tr></thead>
  <tbody>{tracking.map(t=><tr key={t.label}><th>{t.label}</th><td>{t.goal}</td><td>{t.actual}</td><td>{t.diff}</td></tr>)}</tbody></table>}
  <div className="meters">{pose.map((a,i)=><div key={i}><small>J{i+1}</small><strong>{a.toFixed(1)}°</strong></div>)}</div></section></div>
- <footer><b>{readOnly?'실측 전용':live?'실물':'모의'}</b> {holding?s.message:blocked?s.reason||'통신 확인 필요':message} <span>{presentation?<a href="https://github.com/nirvanasangsara-AI/rebot-b601-rs-console" target="_blank" rel="noreferrer">시연 코드 · 기구 모델 출처</a>:<>{s.sdk?'Dream Labs '+s.sdk+' 설치 · ':''}AI 미연결</>}</span></footer>
+ <footer><b>{readOnly?stationLabel:live?'실물':'모의'}</b> {stationTab&&(presentation||!s.hardware)?'로컬 연결 필요':holding?s.message:blocked?s.reason||'통신 확인 필요':message} <span>{presentation?<a href="https://github.com/nirvanasangsara-AI/rebot-b601-rs-console" target="_blank" rel="noreferrer">시연 코드 · 기구 모델 출처</a>:<>{s.sdk?'Dream Labs '+s.sdk+' 설치 · ':''}AI 미연결</>}</span></footer>
  </main>
 }
 createRoot(document.getElementById('root')).render(<App/>)

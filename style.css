@@ -16,3 +16,6 @@
 .alignment .match{color:#c1ef60}
 @media(max-width:540px){.top{height:auto;flex-wrap:wrap;padding:10px 0}.top h1{margin:2px 0}.switch{max-width:100%}.switch button{padding:10px 7px;white-space:nowrap}}
 .homePreview{width:100%;margin:10px 0 14px;min-height:42px;color:#c1ef60}
+.layout[hidden]{display:none}
+.station{padding:clamp(16px,3vw,32px);line-height:1.6}.station p{font-size:15px;color:#d7e8d3;margin:12px 0}.station a{display:block;width:fit-content;font-size:14px;margin:14px 0}.station .stationLink{background:#c1ef60;color:#162007;font-weight:700;padding:12px 18px;border-radius:10px;text-decoration:none}
+@media(max-width:735px){.top{height:auto;padding:10px 0;flex-wrap:wrap}.switch{width:100%;display:grid;grid-auto-flow:column;grid-auto-columns:1fr}.switch button{padding:10px 2px;font-size:12px;white-space:normal;word-break:keep-all}.top h1{margin:2px 0}.station a{max-width:100%}}
