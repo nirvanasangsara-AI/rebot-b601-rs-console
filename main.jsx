@@ -1,4 +1,4 @@
-import {plan} from './presentation.js'
+import {plan,offsetMM} from './presentation.js'
 import React,{useState,useEffect,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Bot,Play,Square,RotateCw,RotateCcw,Radio,Gamepad2,Maximize,Video,FileText,History,Box} from 'lucide-react'
@@ -97,7 +97,7 @@ function App(){
   const key=e=>{if(e.key==='Escape')end('정지')}
   window.addEventListener('blur',stop);window.addEventListener('pagehide',stop);window.addEventListener('keydown',key)
   document.addEventListener('visibilitychange',stop)
-  return()=>{closed=true;clearInterval(interval);stop();window.removeEventListener('blur',stop);window.removeEventListener('pagehide',stop);window.removeEventListener('keydown',key);document.removeEventListener('visibilitychange',stop)}
+  return()=>{closed=true;clearInterval(interval);if(cmd.current?.op!=='preview')stop();window.removeEventListener('blur',stop);window.removeEventListener('pagehide',stop);window.removeEventListener('keydown',key);document.removeEventListener('visibilitychange',stop)}
  },[readOnly])
  async function beat(c,urgent=false){
   if(cmd.current!==c||(!urgent&&c.pending))return
@@ -112,6 +112,28 @@ function App(){
    if(cmd.current!==c||seq!==c.seq)return
    end('구동 종료 · 정지 상태 확인')
   }finally{if(c.pending===seq)c.pending=0}
+ }
+ // Visual playback only. Never enqueue a controller action or write a reference.
+ function returnPreview(){
+  if(cmd.current||s.active||calRef.current||(live&&(!fresh||!s.cal)))return
+  const from=live?measured:q.current.slice()
+  const opening=live?s.rows[6].angle*180/Math.PI:jaw
+  const origin=offsetMM(from)
+  if(!origin)return say('한팔 모델을 불러온 뒤 다시 시도해 주세요')
+  switchMode(false);show(0)
+  position(from);setXYZ(origin);setJaw(opening)
+  const c={op:'preview',live:false}
+  cmd.current=c;mark(c.op)
+  say('영점 복귀 미리보기 · 실물 동작 없음')
+  const start=performance.now()
+  const weight=t=>(1+Math.cos(Math.PI*Math.max(0,Math.min(t,1))))/2
+  c.timer=setInterval(()=>{
+   if(cmd.current!==c)return
+   const phase=Math.min(2,(performance.now()-start)/1200)
+   const next=from.map((v,i)=>v*weight(phase-(i===1||i===2?1:0)))
+   position(next);setXYZ(offsetMM(next));setJaw(opening*weight(phase-1))
+   if(phase===2){position(HOME);end('모의 영점 복귀 완료 · 실물과 저장값은 그대로입니다',false)}
+  },25)
  }
  async function start(op){
   const demo=['one','two'].includes(op),wrist=['minus','plus'].includes(op),grip=['open','close'].includes(op)
@@ -221,6 +243,10 @@ function App(){
    {s.inspection&&s.cal&&<><small>저장 {deg(s.cal.zero[i])}</small><small>현재 {deg(r.q)}</small>차이 </>}{deg(r.angle??r.q)}
    <small>{r.torque!=null?r.torque.toFixed(2)+' N·m':s.active?'구동 중':r.amp?.toFixed(2)+' A'}</small></div>
  })}</div>
+ {readOnly&&s.cal&&<div className="pair">
+ <button disabled={!fresh||!!active||!!s.active} onClick={returnPreview}>실측 → 모의 영점 복귀</button>
+ <button disabled title="복귀 후 도달 검증과 하중 지지 점검 필요">실물 영점 복귀 · 잠금</button>
+ </div>}
  {s.inspection&&s.cal&&<div className="pair">
  <button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('compare')}>{calBusy?'측정 중…':'저장값 재검사 · 읽기 전용'}</button>
  </div>}
@@ -228,6 +254,7 @@ function App(){
  <div className="layout"><section className="panel controls">
  <h2><Play/> {live?'저속 시연':'모의 시연'} <small>손목 · {live?'3':'최대 '+SIM_DEMO_ANGLE}° 왕복 / {Number((6/rate).toFixed(1))}초</small></h2>
  <div className="demos">{['one','two'].map((op,i)=><button key={op} className={active===op?'on':''} disabled={!!active||!!s.active||blocked||holding} onClick={()=>start(op)}><b>{i+1}</b>{i?<RotateCw/>:<RotateCcw/>}{i?'＋ 방향':'− 방향'}</button>)}</div>
+ {!live&&<button className="homePreview" disabled={!!active||!!s.active||calBusy} onClick={returnPreview}><RotateCcw/>모의 영점 복귀</button>}
  <div className="slider"><label htmlFor="rate">{live?'실물 속도':'모의 재생 속도'} <b>{rate.toFixed(2)}배</b></label>
  <input disabled={blocked} id="rate" type="range" min={minRate} max={maxRate} step={live ? .01 : .25} value={rate} onChange={e=>changeRate(Number(e.target.value))}/>
  <div><small>최저 {minRate}배</small><small>{live?'손목 최대 '+(Math.PI*3*rate/6).toFixed(2):'손목 수동 '+Number((SIM_ROLL_SPEED*rate).toFixed(2))}°/초</small><small>최고 {maxRate}배</small></div></div>
@@ -244,7 +271,7 @@ function App(){
  {tab===1&&<Camera/>}
  {tab===2&&<textarea aria-label="발표 노트" value={note} onChange={e=>{edit(e.target.value);localStorage.setItem('talk',e.target.value)}}/>}
  {tab===3&&<div className="log">{history.map(x=><p key={x}>{x}</p>)}{s.events?.map(([t,m],i)=><p key={i}>{t}　{m}</p>)}</div>}
- <div className="readout">{readOnly?(fresh?(s.cal?'엔코더 수신 중 · 저장 기준 대비 관절 각도':'엔코더 수신 중 · 원시 각도 · 영점 미검증'):'실측 갱신 대기'):holding?xyzText(s.xyz)+' · '+s.message:live&&roll?.target!=null?'손목 목표 '+((roll.target-roll.base)*180/Math.PI).toFixed(2)+'°　실측 '+((roll.q-roll.base)*180/Math.PI).toFixed(2)+'°':live?s.message:xyzText(xyz)}</div>
+ <div className="readout">{active==='preview'||(!live&&message.startsWith('모의 영점'))?message:readOnly?(fresh?(s.cal?'엔코더 수신 중 · 저장 기준 대비 관절 각도':'엔코더 수신 중 · 원시 각도 · 영점 미검증'):'실측 갱신 대기'):holding?xyzText(s.xyz)+' · '+s.message:live&&roll?.target!=null?'손목 목표 '+((roll.target-roll.base)*180/Math.PI).toFixed(2)+'°　실측 '+((roll.q-roll.base)*180/Math.PI).toFixed(2)+'°':live?s.message:xyzText(xyz)}</div>
  {live&&tracking.length>0&&<table className="tracking"><thead><tr><th>{holding?'영점 기준':roll?.base!=null?'시작점 기준':'영점 기준'}</th><th>목표</th><th>실측</th><th>차이</th></tr></thead>
  <tbody>{tracking.map(t=><tr key={t.label}><th>{t.label}</th><td>{t.goal}</td><td>{t.actual}</td><td>{t.diff}</td></tr>)}</tbody></table>}
  <div className="meters">{pose.map((a,i)=><div key={i}><small>J{i+1}</small><strong>{a.toFixed(1)}°</strong></div>)}</div></section></div>

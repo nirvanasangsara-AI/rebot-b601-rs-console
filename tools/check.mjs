@@ -83,6 +83,9 @@ try{
   await page.mouse.up()
   assert.equal((await page.locator('.controls p').last().innerText()).includes('0.00°'),action==='집게 닫기')
  }
+ await btn('모의 영점 복귀').click()
+ await page.locator('.readout').getByText(/모의 영점 복귀 완료/).waitFor({timeout:5000})
+ assert.deepEqual(await joint(),original)
  await btn('발표 노트').click()
  assert.ok((await page.locator('textarea').inputValue()).length>20)
  await btn('카메라').click();await btn('카메라 검색').click()
@@ -167,6 +170,13 @@ try{
  assert.equal(await page.locator('.demos button').first().isDisabled(),true)
  assert.equal(await btn('손목 ＋').isDisabled(),true)
  assert.equal(await page.locator('.alignment strong').count(),2)
+ assert.equal(await btn('실물 영점 복귀 · 잠금').isDisabled(),true)
+ await btn('실측 → 모의 영점 복귀').click()
+ await page.locator('.readout').getByText(/영점 복귀 미리보기/).waitFor({timeout:3000})
+ await page.locator('.readout').getByText(/모의 영점 복귀 완료/).waitFor({timeout:5000})
+ assert.deepEqual(await joint(),original)
+ await btn('실측 전용').click()
+ await page.getByText(/엔코더 수신 중/).waitFor({timeout:3000})
  aligned=true
  await page.getByText(/현재 7축 모두 기준 안/).waitFor({timeout:3000})
  assert.equal(await page.locator('.alignment strong').count(),1)

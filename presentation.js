@@ -64,6 +64,11 @@ export function prepare(joints){
  home=fk(chain,Array(6).fill(0)).p
 }
 
+export function offsetMM(angles){
+ if(!chain)return null
+ return fk(chain,angles.map(v=>v*rad)).p.sub(home).toArray().map(v=>Math.round(v*1e5)/100)
+}
+
 export function plan(data){
  if(!chain||data.op!=='plan'||!dirs[data.dir])throw Error('모의 계산 대기')
  const axis=new Vector3(...dirs[data.dir])

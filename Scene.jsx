@@ -13,7 +13,7 @@ export default function Scene({angles,jaw,live,stale}){
   async function init(){
    const [data,buf]=await Promise.all([fetch('./model/rs.json').then(x=>x.json()),fetch('./model/rs.bin').then(x=>x.arrayBuffer())])
    if(closed)return
-   if(import.meta.env.MODE==='presentation')prepare(data.joints)
+   prepare(data.joints)
    renderer=new T.WebGLRenderer({alpha:true,antialias:true})
    renderer.setPixelRatio(Math.min(2,devicePixelRatio));el.append(renderer.domElement)
    const scene=new T.Scene(),camera=new T.OrthographicCamera(-1,1,1,-1,.01,20)
