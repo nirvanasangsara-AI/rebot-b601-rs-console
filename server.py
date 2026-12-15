@@ -9,7 +9,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version, PackageNotFoundError
 import arm
 import calibration
-import kinematics as ik
+import jog
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
@@ -17,8 +17,9 @@ clock = time.monotonic
 lock = threading.RLock()
 busy = threading.Lock()
 cancel = threading.Event()
-state = dict(profile=3,calibrated=False,cal=None,rate=1.0,rows=[], phase='대기', message='장치 확인 전', step=0, active='', events=[])
+state = dict(profile=4,jogging=False,xyz=None,calibrated=False,cal=None,rate=1.0,rows=[], phase='대기', message='장치 확인 전', step=0, active='', events=[])
 last_read = last_beat = 0
+jog_seq, direction = 0, ''
 hardware = False
 recent = {}
 ACTIONS = {'one':-1, 'two':1, 'minus':-1, 'plus':1}
@@ -75,16 +76,33 @@ def calibrate(op):
         busy.release()
 
 
+def jog_status(rows, xyz, message):
+    with lock:
+        publish(rows, 0)
+        state.update(xyz=np.round(xyz*1000, 2).tolist(), message=message)
+
+
+def jog_input():
+    with lock:
+        return direction, state['rate']
+
+
 def run(name):
     try:
         with arm.bus() as motors:
-            result = arm.wrist(motors, ACTIONS[name], expired, publish, name in ('minus','plus'),lambda:state['rate'])
+            if name == 'jog':
+                jog.run(motors, state['cal'], jog_input, expired, jog_status)
+                raise InterruptedError
+            if name in jog.GRIP:
+                result = jog.grip_only(motors, state['cal'], name, expired, publish, lambda:state['rate'])
+            else:
+                result = arm.wrist(motors, ACTIONS[name], expired, publish, name in ('minus','plus'),lambda:state['rate'])
         with lock:
             state['phase'] = '대기'
             log(result)
     except InterruptedError:
         with lock:
-            state.update(phase='정지', rows=[])
+            state.update(phase='정지', rows=[], calibrated=False)
             log('조작 중단 · 모터 상태를 다시 확인하세요')
     except Exception as ex:
         with lock:
@@ -93,7 +111,7 @@ def run(name):
             log(detail + ' · 실물 정지 상태 확인 필요')
     finally:
         with lock:
-            state.update(active='', step=0)
+            state.update(active='', step=0, jogging=False, xyz=None)
             busy.release()
 
 
@@ -119,12 +137,16 @@ def snapshot():
         rows = state['rows'] if clock()-last_read < 6 else []
         if rows and state['cal']:
             rows=[dict(r,angle=r['q']-z) for r,z in zip(rows,state['cal']['zero'])]
-        return {**state, 'rows':rows, 'hardware':hardware, 'reason':arm.guard(rows) or ('' if state['calibrated'] else '영점 보정 필요'),
+        reason = arm.guard(rows)
+        if not state['calibrated'] or not state['cal']:
+            reason = reason or ('정지 원인과 저장 기준 확인 필요' if state['cal'] else '영점 보정 필요')
+        return {**state, 'rows':rows, 'hardware':hardware, 'cartesian':hardware and jog.gravity is not None,
+                'reason':reason,
                 'fresh':round(clock()-last_read,2) if rows else None}
 
 
 def control(data):
-    global last_beat
+    global last_beat, jog_seq, direction
     op, ident = data.get('op'), data.get('id')
     if op == 'probe':
         probe()
@@ -132,7 +154,7 @@ def control(data):
     if op in ('calibrate','verify') and data.get('confirmed') is True:
         return calibrate(op)
     rate=data.get('rate',1)
-    if not isinstance(rate,(int,float)) or not 1<=rate<=1.5:
+    if type(rate) not in (int,float) or not 1<=rate<=1.5:
         return 400
     with lock:
         now = clock()
@@ -146,22 +168,38 @@ def control(data):
             return 200
         if not isinstance(ident,str) or not 8<=len(ident)<=64 or not hardware:
             return 403
+        stamp=data.get('at')
+        fresh=type(stamp) is int and abs(time.time()*1000-stamp)<250
+        requested=data.get('dir')
         if op == 'beat':
             if ident != state['active'] or expired():
                 return 409
+            if state['jogging']:
+                seq=data.get('seq')
+                if (type(seq) is not int or not fresh or not isinstance(requested,str)
+                        or (requested and requested not in jog.DIRECTIONS)):
+                    return 409
+                if seq <= jog_seq:
+                    return 200  # never reapply a delayed press after release
+                if direction and requested and requested != direction:
+                    return 409
+                jog_seq, direction = seq, requested
             state['rate']=rate
             last_beat=now
             return 200
-        if (data.get('profile')!=3 or op not in ACTIONS or ident in recent or data.get('clear') is not True
-                or abs(time.time()*1000-float(data.get('at',0)))>600
+        is_jog = op == 'jog'
+        if (data.get('profile') != 4 or not isinstance(op,str) or (not is_jog and op not in ACTIONS and op not in jog.GRIP)
+                or ident in recent or not fresh or data.get('clear') is not True
+                or (is_jog and (requested != 'u' or jog.gravity is None))
                 or snapshot()['reason'] or not busy.acquire(False)):
             return 409
         recent[ident]=now
         cancel.clear()
         last_beat=now
-        state.update(active=ident,rate=rate, phase='동작 중', step=0)
+        jog_seq, direction = 0, 'u' if is_jog else ''
+        state.update(active=ident,rate=rate,phase='동작 중', step=0, jogging=is_jog)
         log({'one':'1번 · 손목 음의 방향 왕복','two':'2번 · 손목 양의 방향 왕복',
-             'minus':'수동 −','plus':'수동 ＋'}[op]+' 시작')
+             'minus':'수동 −','plus':'수동 ＋','jog':'그리퍼 좌표 수동 운전','open':'집게 열기','close':'집게 닫기'}[op]+' 시작')
         threading.Thread(target=run,args=(op,),daemon=False).start()
         return 200
 
@@ -215,11 +253,18 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(payload,dict):
                 raise ValueError
             if payload.get('op')=='plan':
-                result=ik.move(np.radians(payload['q']),payload['dir'],.001)
+                q=np.radians(payload['q'])
+                direction=payload['dir']
+                if q.shape!=(6,) or not np.all(np.isfinite(q)) or direction not in jog.CARTESIAN:
+                    raise ValueError
+                rate=float(payload.get('rate',1))
+                for _ in range(3):
+                    q=jog.advance(q,direction,.02,rate)
+                result=dict(q=np.degrees(q).tolist(),xyz=np.round(jog.offset(q)*1000,2).tolist())
                 self.send_response(200)
                 self.send_header('Content-Type','application/json')
                 self.end_headers()
-                self.wfile.write(json.dumps(np.degrees(result).tolist()).encode())
+                self.wfile.write(json.dumps(result).encode())
                 return
             code=control(payload)
         except (ValueError, TypeError, KeyError):
@@ -241,11 +286,17 @@ if __name__ == '__main__':
     http.authority=f'127.0.0.1:{opts.port}'
     if hardware:
         state['cal']=calibration.load()
+        try:
+            jog.initialize()
+        except Exception:
+            print('실물 좌표 제어 비활성 · Seeed RS 중력 모델 확인 필요',flush=True)
         import fcntl
         old=ROOT/'.local'/'events.json'
         if old.exists():
             try: state['events']=json.loads(old.read_text())
             except ValueError: pass
+            if state['events']:
+                state['message']=state['events'][0][1]
         buslock=open(Path.home()/'Library'/'Caches'/'rebot-rs-console.lock','a')
         fcntl.flock(buslock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         probe()

@@ -30,17 +30,25 @@ try{
   await btn('시뮬레이션').click()
  }
  assert.ok(original.every(a=>parseFloat(a)===0))
- for(const text of ['↑ 위로','앞 ↑','↗','손목 ＋']){
+ assert.equal(await page.locator('.pad button').count(),5)
+ assert.equal(await btn('앞 ↑').isDisabled(),true)
+ for(const text of ['↑ 위로','앞 ↑','뒤 ↓','← 왼쪽','오른쪽 →','↓ 아래로','손목 ＋']){
   const cur=await joint()
   const b=btn(text);await b.hover();await page.mouse.down()
   await page.waitForFunction(a=>[...document.querySelectorAll('.meters strong')].some((el,i)=>el.innerText!==a[i]),cur,{timeout:4000})
-  if(text==='↑ 위로')await page.waitForTimeout(560)
+  if(text==='↑ 위로')await page.waitForFunction(()=>!document.querySelector('.pad button').disabled,undefined,{timeout:7500})
   await page.mouse.up()
   const stopped=await joint()
   await page.waitForTimeout(220)
   assert.deepEqual(await joint(),stopped)
  }
  assert.notDeepEqual(original,await joint())
+ for(const action of ['집게 열기','집게 닫기']){
+  await btn(action).hover();await page.mouse.down()
+  await page.waitForTimeout(action==='집게 열기'?400:620)
+  await page.mouse.up()
+  assert.equal((await page.locator('.controls p').last().innerText()).includes('0.00°'),action==='집게 닫기')
+ }
  await btn('발표 노트').click()
  assert.ok((await page.locator('textarea').inputValue()).length>20)
  await btn('카메라').click();await btn('카메라 검색').click()
@@ -49,18 +57,36 @@ try{
  await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
  assert.ok(await page.locator('select').last().locator('option').nth(1).evaluate(el=>el.disabled))
  // Drop telemetry at the end of a mocked motion. Never bind this check to the physical server.
- let missing=false
+ let missing=false,active='',jogging=false
+ const commands=[]
  const reply=async route=>{
   const req=route.request(),body=req.postDataJSON?.()
-  if(body?.op==='beat')missing=true
+  if(body)commands.push(body)
+  if(['jog','one','open','close'].includes(body?.op)){active=body.id;jogging=body.op==='jog'}
+  if(body?.op==='stop'){active='';jogging=false}
+  if(body?.op==='beat'&&!jogging&&body.dir==='one'){missing=true;active=''}
   const rows=missing?[]:Array.from({length:7},(_,i)=>({q:(i+1)*.01}))
-  await route.fulfill({json:{profile:3,calibrated:true,hardware:true,rows,reason:missing?'수신 대기':'',active:body?.op==='one'?body.id:'',events:[]}})
+  if(jogging)rows.forEach(r=>r.target=r.q+.01)
+  await route.fulfill({json:{profile:4,calibrated:true,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
  }
  await page.route('**/api/control',reply)
  await page.route('**/api/status',reply)
  await btn('한팔 보기').click()
  page.on('dialog',d=>d.accept())
  await btn('실물 구동').click({timeout:6000})
+ for(const [name,dir] of [['↑ 위로','u'],['앞 ↑','f'],['뒤 ↓','b'],['← 왼쪽','l'],['오른쪽 →','r'],['↓ 아래로','d'],['손목 −','minus'],['손목 ＋','plus'],['집게 열기','open'],['집게 닫기','close']]){
+  const last=commands.length
+  await btn(name).hover({timeout:3000});await page.mouse.down()
+  await page.waitForTimeout(180);await page.mouse.up();await page.waitForTimeout(120)
+  assert.ok(commands.slice(last).some(x=>x.op==='beat'&&x.dir===dir),name)
+  assert.equal(commands.at(-1).dir,'')
+ }
+ assert.equal(commands.filter(x=>x.op==='jog').length,1)
+ assert.equal(await page.locator('.tracking tbody tr').count(),7)
+ assert.equal(await page.locator('.tracking tr td:last-child').first().innerText(),'0.57°')
+ await page.keyboard.press('Escape')
+ await page.waitForTimeout(650)
+ assert.equal(active,'')
  const before=await joint()
  const canvas=await page.locator('canvas').elementHandle()
  await page.locator('.demos button').first().click()
@@ -68,5 +94,5 @@ try{
  assert.deepEqual(await joint(),before)
  assert.ok(await canvas.evaluate(el=>el===document.querySelector('canvas')&&document.querySelectorAll('canvas').length===1))
  assert.deepEqual(errors,[])
- console.log('OK: 4 viewports, two demo directions, stop, manual hold/release, notes and camera isolation')
+ console.log('OK: 4 viewports, simulated motion, mocked live direction/roll/jaw, hold/release, Esc, stale readings, notes and camera')
 }finally{await browser.close()}

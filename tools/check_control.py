@@ -36,6 +36,18 @@ class Bench(unittest.TestCase):
         pos=0 if self.blocked else self.traces[-1][1]
         return SimpleNamespace(feedback_age_s=0,state=SimpleNamespace(pos=pos,vel=0,torq=0,fault_code=0))
 
+    def get_state(self):
+        return self.get_state_snapshot().state
+
+    def robstride_get_fault_report(self):
+        return 0,0
+
+    def test_wrist_fault_in_full_state(self):
+        with patch.object(self,'get_state',return_value=SimpleNamespace(pos=0,vel=0,fault_code=1)):
+            with self.assertRaisesRegex(RuntimeError,'모터 오류'):
+                self.execute()
+        self.assertFalse(self.enabled)
+
     def execute(self, stop=lambda:False, manual=False):
         samples=[dict(id=i,q=0,v=0,amp=0,voltage=48,mode=0,fault=0,warning=0) for i in range(1,8)]
         with patch.object(arm,'time',SimpleNamespace(monotonic=lambda:self.t,sleep=self.sleep)),patch.object(arm,'read',return_value=samples):
@@ -65,7 +77,7 @@ class Bench(unittest.TestCase):
         ok=[dict(id=i,q=0,v=0,amp=0,voltage=48,mode=0,fault=0,warning=0) for i in range(1,8)]
         self.assertEqual(arm.guard(ok),'')
         with patch.object(server,'hardware',True),patch.object(server,'last_read',server.clock()),patch.object(server,'state',{**server.state,'rows':ok, 'calibrated':False}),patch.object(server,'run') as run:
-            self.assertEqual(server.control(dict(op='one',id='bench-only-1',at=server.time.time()*1000,profile=3,clear=True)),409)
+            self.assertEqual(server.control(dict(op='one',id='bench-only-1',at=int(server.time.time()*1000),profile=4,clear=True)),409)
             run.assert_not_called()
 
     def test_cartesian_directions(self):

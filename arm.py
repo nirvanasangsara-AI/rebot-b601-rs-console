@@ -101,7 +101,10 @@ def wrist(motors, direction, interrupted, publish, manual=False, rate=lambda:1.0
             feedback = m.get_state_snapshot()
             if feedback is None or feedback.feedback_age_s > 0.08:
                 raise RuntimeError('손목 피드백 지연')
-            state = feedback.state
+            # MotorBridge 0.6.1 does not propagate fault_code in snapshot.state.
+            state = m.get_state()
+            if state is None or any(m.robstride_get_fault_report()):
+                raise RuntimeError('J6 피드백 또는 모터 경고 확인 필요')
             pos, vel = state.pos, state.vel
             if state.fault_code:
                 raise RuntimeError(f'J6 모터 오류 {state.fault_code}')
