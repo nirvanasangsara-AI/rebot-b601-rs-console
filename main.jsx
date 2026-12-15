@@ -8,6 +8,9 @@ import './style.css'
 const HOME=[0,0,0,0,0,0]
 const SIM_RATE=3
 const SIM_MAX=12
+const SIM_ROLL_SPEED=15
+const SIM_ROLL_LIMIT=130
+const SIM_DEMO_ANGLE=30
 const post=async data=>{
  const r=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:data.op==='stop',signal:AbortSignal.timeout(['verify','calibrate'].includes(data.op)?12000:1800)})
  if(!r.ok)throw Error(r.status)
@@ -140,10 +143,14 @@ function App(){
     if(next===0||next===4||t>=3)end('집게 시험 범위 끝',false)
    }else if(demo||wrist){
     const a=from.slice()
-    a[5]+=sign*(demo?1.5*(1-Math.cos(Math.PI*Math.min(6,t)/3)):1.5*Math.min(2,t))
-    if(Math.abs(a[5])>130)return end('손목 범위 제한')
+    const room=SIM_ROLL_LIMIT-sign*from[5]
+    const span=demo?Math.min(room,SIM_DEMO_ANGLE):room
+    if(span<=0)return end('손목 회전 끝 · 반대쪽으로 돌리세요',false)
+    const turn=demo?span*(1-Math.cos(Math.PI*Math.min(6,t)/3))/2:Math.min(span,SIM_ROLL_SPEED*t)
+    a[5]+=sign*turn
     position(a)
-    if(t>=(demo?6:2))end(demo?'시뮬레이션 왕복 완료':'한 번의 이동 한도',false)
+    if(demo&&t>=6)end('시뮬레이션 왕복 완료',false)
+    if(wrist&&turn>=span)end('손목 회전 끝 · 반대쪽으로 돌리세요',false)
    }else{
     c.wait=true
     try{
@@ -187,11 +194,11 @@ function App(){
  <div className="values">{s.rows.map((r,i)=><div key={i}><small>{i===6?'집게':'J'+(i+1)}</small>　{((r.angle??r.q)*180/Math.PI).toFixed(2)}° <small>{r.torque!=null?r.torque.toFixed(2)+' N·m':s.active?'구동 중':r.amp?.toFixed(2)+' A'}</small></div>)}</div>
  {!s.inspection&&<div className="pair">{s.cal&&<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('verify')}>저장값 확인 후 잠금 해제</button>}<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('calibrate')}>현재 자세로 영점 저장</button></div>}<p>{s.message}</p></details>}
  <div className="layout"><section className="panel controls">
- <h2><Play/> 저속 시연 <small>손목 · 3° 왕복 / {Number((6/rate).toFixed(1))}초</small></h2>
+ <h2><Play/> {live?'저속 시연':'모의 시연'} <small>손목 · {live?'3':'최대 '+SIM_DEMO_ANGLE}° 왕복 / {Number((6/rate).toFixed(1))}초</small></h2>
  <div className="demos">{['one','two'].map((op,i)=><button key={op} className={active===op?'on':''} disabled={!!active||!!s.active||(live&&!ready)} onClick={()=>start(op)}><b>{i+1}</b>{i?<RotateCw/>:<RotateCcw/>}{i?'＋ 방향':'− 방향'}</button>)}</div>
  <div className="slider"><label htmlFor="rate">{live?'실물 속도':'모의 재생 속도'} <b>{rate.toFixed(2)}배</b></label>
  <input id="rate" type="range" min={minRate} max={maxRate} step={live ? .01 : .25} value={rate} onChange={e=>changeRate(Number(e.target.value))}/>
- <div><small>최저 {minRate}배</small><small>손목 최대 {(Math.PI*3*rate/6).toFixed(2)}°/초</small><small>최고 {maxRate}배</small></div></div>
+ <div><small>최저 {minRate}배</small><small>{live?'손목 최대 '+(Math.PI*3*rate/6).toFixed(2):'손목 수동 '+Number((SIM_ROLL_SPEED*rate).toFixed(2))}°/초</small><small>최고 {maxRate}배</small></div></div>
  <h2><Gamepad2/> 수동 운전 <small>누르는 동안 이동</small></h2>
  <p className="hint" role="status">{hint}</p>
  <div className="pad">{dirs.map(([k,label])=>k?held(k,label,!canJog||lift<5):<button className="halt" key="halt" onClick={stop}>정지</button>)}</div>
