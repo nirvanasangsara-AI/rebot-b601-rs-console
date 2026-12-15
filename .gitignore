@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.cache/
+.venv/
+__pycache__/
+*.pyc
+*.dylib
+.env*
+.DS_Store
+*.log
+.local/
+screens/
+playwright-report/
