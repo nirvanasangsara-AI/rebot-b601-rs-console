@@ -24,8 +24,20 @@ state = dict(profile=4,jogging=False,xyz=None,calibrated=False,cal=None,rate=1.0
 last_read = last_beat = 0
 jog_seq, direction = 0, ''
 hardware = False
+monitor_only = False
 recent = {}
 ACTIONS = {'one':-1, 'two':1, 'minus':-1, 'plus':1}
+
+
+def inspection_required():
+    return monitor_only or SERVICE_LOCK.exists()
+
+
+def setup_station(inspect):
+    global monitor_only
+    state['cal'] = calibration.load()
+    # Machine-local lock files and zero offsets do not travel with a clone.
+    monitor_only = inspect or not state['cal']
 
 
 def log(message):
@@ -52,7 +64,10 @@ def expired():
 
 def calibrate(op):
     compare = op == 'compare'
-    if not hardware or (SERVICE_LOCK.exists() and not compare) or not busy.acquire(False):
+    if not hardware or (inspection_required() and not compare):
+        return 409
+    # A read-only comparison may overlap the last in-flight telemetry poll.
+    if not busy.acquire(timeout=1.0 if compare else 0):
         return 409
     try:
         with lock:
@@ -70,7 +85,7 @@ def calibrate(op):
         with lock:
             if cancel.is_set():
                 raise InterruptedError
-            if compare or SERVICE_LOCK.exists():
+            if compare or inspection_required():
                 state.update(cal=doc,calibrated=False,phase='점검')
                 publish(rows,0)
                 log(f"저장 기준 일치 · 최대 차이 {doc['error']:.3f}° · 운전 잠금 유지")
@@ -128,7 +143,7 @@ def jog_input():
 
 def run(name):
     try:
-        if SERVICE_LOCK.exists() or (name=='jog' and not snapshot()['cartesian']):
+        if inspection_required() or (name=='jog' and not snapshot()['cartesian']):
             raise InterruptedError
         with arm.bus() as motors:
             if name == 'jog':
@@ -164,14 +179,18 @@ def probe():
             rows = arm.read(motors)
         with lock:
             publish(rows, 0)
-            if state['calibrated'] and arm.reference_errors(rows,state['cal'],jaw_travel=jog.JAW_LIMIT if state['calibrated'] and not SERVICE_LOCK.exists() else 0.):
+            if state['calibrated'] and arm.reference_errors(rows,state['cal'],jaw_travel=jog.JAW_LIMIT if state['calibrated'] and not inspection_required() else 0.):
                 state.update(calibrated=False, phase='점검')
-            if state['phase'] in ('대기','연결 대기') and not state['events']:
+            if inspection_required() and not state['events']:
+                state.update(phase='점검', message='모터 7개 응답 · 실측 전용')
+            elif state['phase'] in ('대기','연결 대기') and not state['events']:
                 state.update(phase='대기', message='모터 7개 응답')
     except Exception:
         with lock:
-            if SERVICE_LOCK.exists():
+            if inspection_required():
                 state.update(rows=[], calibrated=False, phase='점검')
+                if not state['events']:
+                    state['message']='모터 응답 없음 · USB-CAN과 전원 확인'
             else:
                 state.update(rows=[], calibrated=False, phase='연결 대기', message='USB-C 연결과 로봇 전원을 확인하세요')
     finally:
@@ -185,10 +204,10 @@ def snapshot():
             rows=[dict(r,angle=r['q']-z) for r,z in zip(rows,state['cal']['zero'])]
         reason = arm.guard(rows)
         if not state['active'] and state['cal'] and not reason:
-            reason = arm.reference_errors(rows,state['cal'],jaw_travel=jog.JAW_LIMIT if state['calibrated'] and not SERVICE_LOCK.exists() else 0.)
-        locked = hardware and SERVICE_LOCK.exists()
+            reason = arm.reference_errors(rows,state['cal'],jaw_travel=jog.JAW_LIMIT if state['calibrated'] and not inspection_required() else 0.)
+        locked = hardware and inspection_required()
         if locked:
-            reason = '실물 점검 잠금 · '+reason if reason else LOCK_REASON
+            reason = '실물 점검 잠금 · '+reason if reason else ('실측 전용 · 구동 잠금' if monitor_only else LOCK_REASON)
         elif not state['calibrated'] or not state['cal']:
             reason = reason or ('정지 원인과 저장 기준 확인 필요' if state['cal'] else '영점 보정 필요')
         # No release-qualified physical lift backend. Offline tests still
@@ -206,7 +225,7 @@ def control(data):
     if op == 'probe':
         probe()
         return 200
-    if op == 'compare' and hardware and SERVICE_LOCK.exists():
+    if op == 'compare' and hardware and inspection_required():
         return calibrate(op)
     if op in ('calibrate','verify') and data.get('confirmed') is True:
         return calibrate(op)
@@ -335,10 +354,12 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     args=argparse.ArgumentParser()
-    args.add_argument('--hardware',action='store_true')
+    modes=args.add_mutually_exclusive_group()
+    modes.add_argument('--hardware',action='store_true')
+    modes.add_argument('--inspect',action='store_true',help='실측 전용 · 구동 및 영점 쓰기 금지')
     args.add_argument('--port',type=int,default=8617)
     opts=args.parse_args()
-    hardware=opts.hardware
+    hardware=opts.hardware or opts.inspect
     try:
         state['sdk']=version('dreamlabs')
     except PackageNotFoundError:
@@ -346,12 +367,12 @@ if __name__ == '__main__':
     http=ThreadingHTTPServer(('127.0.0.1',opts.port),Handler)
     http.authority=f'127.0.0.1:{opts.port}'
     if hardware:
-        state['cal']=calibration.load()
+        setup_station(opts.inspect)
         # Do not load the experimental lift controller on a physical bus.
         # Its fault exit releases the load. Offline dynamics tests only.
-        if SERVICE_LOCK.exists():
+        if inspection_required():
             state['phase']='점검'
-            print(LOCK_REASON,flush=True)
+            print('실측 전용 · 구동 잠금' if monitor_only else LOCK_REASON,flush=True)
         import fcntl
         old=ROOT/'.local'/'events.json'
         if old.exists():

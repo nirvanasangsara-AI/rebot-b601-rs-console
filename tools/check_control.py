@@ -112,6 +112,29 @@ class Bench(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'J5'):
                 calibration.measure([],lambda:False,dict(zero=[0.]*7,stamp='test'))
 
+    def test_station_handoff_never_enables_or_writes(self):
+        for inspect,ref in [(False,None),(True,None),(True,dict(zero=[0.]*7))]:
+            status=dict(server.state,cal=None,calibrated=False,rows=[],events=[])
+            with patch.multiple(server,hardware=True,monitor_only=False,state=status,
+                                SERVICE_LOCK=Path(__file__).with_suffix('.absent')), \
+                    patch.object(calibration,'load',return_value=ref), \
+                    patch.object(arm,'bus',side_effect=lambda:nullcontext([])) as bus, \
+                    patch.object(arm,'read',return_value=self.stationary()), \
+                    patch.object(server.threading,'Thread') as worker:
+                server.setup_station(inspect)
+                server.probe()
+                result=server.snapshot()
+                self.assertTrue(result['inspection'])
+                self.assertFalse(result['calibrated'])
+                self.assertEqual(len(result['rows']),7)
+                self.assertEqual('angle' in result['rows'][0],bool(ref))
+                for op in ('calibrate','verify','jog','one','two','minus','plus','open','close'):
+                    request=dict(op=op,confirmed=True,clear=True,profile=4,id='test-0000',
+                                 dir='u',at=int(server.time.time()*1000))
+                    self.assertIn(server.control(request),(409,423))
+                worker.assert_not_called()
+                bus.assert_called_once()
+
     def test_compare_under_inspection_never_saves_or_arms(self):
         ref=dict(zero=[0.]*7,stamp='test')
         for degrees,code in ((0.,200),(4.55,422)):

@@ -101,7 +101,7 @@ try{
   console.log('OK: presentation, 4 viewports, 6 directions, wrist, gripper, camera, no API')
  }else{
  // Drop telemetry at the end of a mocked motion. Never bind this check to the physical server.
- let missing=false,active='',jogging=false,inspection=false
+ let missing=false,active='',jogging=false,inspection=false,unreferenced=false
  const commands=[]
  const reply=async route=>{
   const req=route.request(),body=req.postDataJSON?.()
@@ -111,8 +111,9 @@ try{
   if(body?.op==='beat'&&!jogging&&body.dir==='one'){missing=true;active=''}
   const rows=missing?[]:Array.from({length:7},(_,i)=>({q:(i+1)*.01}))
   if(inspection)rows.forEach((r,i)=>{r.q=r.angle=i===4?.08:i===3?-.016:0;r.id=i+1;r.mode=0;r.amp=0;r.voltage=48;r.v=0})
+  if(unreferenced)rows.forEach(r=>{delete r.angle})
   if(jogging)rows.forEach(r=>r.target=r.q+.01)
-  await route.fulfill({json:{profile:4,inspection,fresh:0,referenceDeg:.45,calibrated:!inspection,cal:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
+  await route.fulfill({json:{profile:4,inspection,fresh:0,referenceDeg:.45,calibrated:!inspection,cal:unreferenced?null:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
  }
  await page.route('**/api/control',reply)
  await page.route('**/api/status',reply)
@@ -165,6 +166,13 @@ try{
  assert.ok(commands.slice(inspectionStart).every(c=>c.op==='probe'))
  assert.equal(await page.locator('.demos button').first().isDisabled(),true)
  assert.equal(await btn('손목 ＋').isDisabled(),true)
+ unreferenced=true
+ await page.getByText(/원시 각도 · 영점 미검증/).waitFor({timeout:3000})
+ assert.equal(await page.locator('.alignment').count(),0)
+ assert.equal(await page.locator('.zero button').count(),0)
+ assert.equal(await btn('실물 구동').isDisabled(),true)
+ assert.equal(await page.locator('.values>div').count(),7)
+ assert.ok(commands.slice(inspectionStart).every(c=>c.op==='probe'))
  for(const width of [360,768,1440,1920]){
   await page.setViewportSize({width,height:900})
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))

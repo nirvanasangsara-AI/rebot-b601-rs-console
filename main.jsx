@@ -65,7 +65,7 @@ function App(){
  function update(x){
   if(x.rows?.length===7){
    lastLive.current=x.rows.slice(0,6).map(r=>(r.angle??r.q)*180/Math.PI)
-   lastGrip.current=(x.rows[6].angle??0)*180/Math.PI
+   lastGrip.current=(x.rows[6].angle??x.rows[6].q)*180/Math.PI
   }
   state.current=x;status(x)
  }
@@ -187,8 +187,8 @@ function App(){
   const deg=a=>(a*180/Math.PI).toFixed(2)+'°'
   return [{label:i===6?'집게':'J'+(i+1),goal:deg(r.target-origin),actual:deg(r.q-origin),diff:deg(r.target-r.q)}]
  })
- const fresh=readOnly&&!calBusy&&s.rows.length===7&&s.fresh!=null&&s.fresh<.75&&s.cal&&
-  s.rows.every((r,i)=>r.id===i+1&&Number.isFinite(r.angle)&&!r.fault&&!r.warning&&r.mode===0&&Math.abs(r.amp)<=.15&&Math.abs(r.v)<=.18&&r.voltage>=42&&r.voltage<=53)
+ const fresh=readOnly&&!calBusy&&s.rows.length===7&&s.fresh!=null&&s.fresh<.75&&
+  s.rows.every((r,i)=>r.id===i+1&&Number.isFinite(s.cal?r.angle:r.q)&&!r.fault&&!r.warning&&r.mode===0&&Math.abs(r.amp)<=.15&&Math.abs(r.v)<=.18&&r.voltage>=42&&r.voltage<=53)
  const pose=live?lastLive.current||HOME:angles
  const aperture=live?lastGrip.current:jaw
  const stop=()=>end('정지')
@@ -201,8 +201,8 @@ function App(){
  </div></div>
  {!presentation&&s.hardware&&<details className="zero" open={calBusy||!s.calibrated}>
  <summary>{s.inspection?s.reason:calBusy?'영점 측정 중 · 움직이지 마세요':s.calibrated?'영점 확인 완료':'실물 잠금 · 기준 자세를 확인하세요'}{s.calibrated&&s.cal&&<small>　재측정 차이 {s.cal.error.toFixed(3)}°</small>}</summary>
- {s.inspection?<p>실물 운전과 영점 저장이 잠겼습니다. 모터가 해제되면 팔이 내려올 수 있습니다. {s.cal?'저장 시각 '+s.cal.stamp+' · 맥북 기준 ±'+s.referenceDeg+'°':'저장된 기준 없음'}</p>:<p>팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫으세요. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 영점 사진</a> · {s.cal?'저장 시각 '+s.cal.stamp+' · 표시 각도는 저장 기준과의 차이입니다.':'맥북 기준만 저장합니다.'}</p>}
- {readOnly&&<div className="alignment">
+ {s.inspection?<p>실물 운전과 영점 저장이 잠겼습니다. 모터가 해제되면 팔이 내려올 수 있습니다. {s.cal?'저장 시각 '+s.cal.stamp+' · 맥북 기준 ±'+s.referenceDeg+'°':'이 컴퓨터에 저장 기준 없음 · 엔코더 원시 각도 표시'}</p>:<p>팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫으세요. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 영점 사진</a> · {s.cal?'저장 시각 '+s.cal.stamp+' · 표시 각도는 저장 기준과의 차이입니다.':'맥북 기준만 저장합니다.'}</p>}
+ {readOnly&&s.cal&&<div className="alignment">
  <small>저장 기준까지 남은 각도 · 엔코더 기준 · 토크 해제와 받침 확인 후 비교</small>
  {!fresh?<strong>{calBusy?'재검사 중':'실측 상태 확인 중 · 조정 중지'}</strong>:
  <div>{s.rows.map((r,i)=>{
@@ -214,7 +214,7 @@ function App(){
  </div>}
  <div className="values">{s.rows.map((r,i)=>{
    const deg=x=>(x*180/Math.PI).toFixed(3)+'°'
-   const outside=s.inspection&&Math.abs(r.angle)>s.referenceDeg*Math.PI/180
+   const outside=s.inspection&&s.cal&&Math.abs(r.angle)>s.referenceDeg*Math.PI/180
    return <div key={i} className={outside?'outside':''}><small>{i===6?'집게':'J'+(i+1)}{outside?' · 초과':''}</small>
    {s.inspection&&s.cal&&<><small>저장 {deg(s.cal.zero[i])}</small><small>현재 {deg(r.q)}</small>차이 </>}{deg(r.angle??r.q)}
    <small>{r.torque!=null?r.torque.toFixed(2)+' N·m':s.active?'구동 중':r.amp?.toFixed(2)+' A'}</small></div>
@@ -242,7 +242,7 @@ function App(){
  {tab===1&&<Camera/>}
  {tab===2&&<textarea aria-label="발표 노트" value={note} onChange={e=>{edit(e.target.value);localStorage.setItem('talk',e.target.value)}}/>}
  {tab===3&&<div className="log">{history.map(x=><p key={x}>{x}</p>)}{s.events?.map(([t,m],i)=><p key={i}>{t}　{m}</p>)}</div>}
- <div className="readout">{readOnly?(fresh?'엔코더 수신 중 · 저장 기준 대비 관절 각도':'실측 갱신 대기'):holding?xyzText(s.xyz)+' · '+s.message:live&&roll?.target!=null?'손목 목표 '+((roll.target-roll.base)*180/Math.PI).toFixed(2)+'°　실측 '+((roll.q-roll.base)*180/Math.PI).toFixed(2)+'°':live?s.message:xyzText(xyz)}</div>
+ <div className="readout">{readOnly?(fresh?(s.cal?'엔코더 수신 중 · 저장 기준 대비 관절 각도':'엔코더 수신 중 · 원시 각도 · 영점 미검증'):'실측 갱신 대기'):holding?xyzText(s.xyz)+' · '+s.message:live&&roll?.target!=null?'손목 목표 '+((roll.target-roll.base)*180/Math.PI).toFixed(2)+'°　실측 '+((roll.q-roll.base)*180/Math.PI).toFixed(2)+'°':live?s.message:xyzText(xyz)}</div>
  {live&&tracking.length>0&&<table className="tracking"><thead><tr><th>{holding?'영점 기준':roll?.base!=null?'시작점 기준':'영점 기준'}</th><th>목표</th><th>실측</th><th>차이</th></tr></thead>
  <tbody>{tracking.map(t=><tr key={t.label}><th>{t.label}</th><td>{t.goal}</td><td>{t.actual}</td><td>{t.diff}</td></tr>)}</tbody></table>}
  <div className="meters">{pose.map((a,i)=><div key={i}><small>J{i+1}</small><strong>{a.toFixed(1)}°</strong></div>)}</div></section></div>
