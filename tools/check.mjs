@@ -101,7 +101,7 @@ try{
   console.log('OK: presentation, 4 viewports, 6 directions, wrist, gripper, camera, no API')
  }else{
  // Drop telemetry at the end of a mocked motion. Never bind this check to the physical server.
- let missing=false,active='',jogging=false,inspection=false,unreferenced=false
+ let missing=false,active='',jogging=false,inspection=false,unreferenced=false,aligned=false
  const commands=[]
  const reply=async route=>{
   const req=route.request(),body=req.postDataJSON?.()
@@ -110,7 +110,7 @@ try{
   if(body?.op==='stop'){active='';jogging=false}
   if(body?.op==='beat'&&!jogging&&body.dir==='one'){missing=true;active=''}
   const rows=missing?[]:Array.from({length:7},(_,i)=>({q:(i+1)*.01}))
-  if(inspection)rows.forEach((r,i)=>{r.q=r.angle=i===4?.08:i===3?-.016:0;r.id=i+1;r.mode=0;r.amp=0;r.voltage=48;r.v=0})
+  if(inspection)rows.forEach((r,i)=>{r.q=r.angle=aligned?0:i===4?.08:i===3?-.016:0;r.id=i+1;r.mode=0;r.amp=0;r.voltage=48;r.v=0})
   if(unreferenced)rows.forEach(r=>{delete r.angle})
   if(jogging)rows.forEach(r=>r.target=r.q+.01)
   await route.fulfill({json:{profile:4,inspection,fresh:0,referenceDeg:.45,calibrated:!inspection,cal:unreferenced?null:{error:0,zero:Array(7).fill(0)},cartesian:true,hardware:true,rows,reason:missing?'수신 대기':'',active,jogging,xyz:jogging?[0,0,7]:null,events:[]}})
@@ -156,8 +156,8 @@ try{
  assert.equal(await btn('실측 전용').getAttribute('aria-pressed'),'true')
  assert.equal(await btn('실측 전용').isEnabled(),true)
  assert.equal(await btn('실물 구동').isDisabled(),true)
- assert.match(await page.locator('.alignment').innerText(),/J4\s+＋ 증가 0.92°/)
- assert.match(await page.locator('.alignment').innerText(),/J5\s+− 감소 4.58°/)
+ assert.match(await page.locator('.alignment').innerText(),/J4\s+＋ 증가 0.917°/)
+ assert.match(await page.locator('.alignment').innerText(),/J5\s+− 감소 4.584°/)
  missing=true
  await page.getByText(/실측 상태 확인 중 · 조정 중지/).waitFor({timeout:3000})
  assert.equal(await page.locator('.alignment .match').count(),0)
@@ -166,6 +166,12 @@ try{
  assert.ok(commands.slice(inspectionStart).every(c=>c.op==='probe'))
  assert.equal(await page.locator('.demos button').first().isDisabled(),true)
  assert.equal(await btn('손목 ＋').isDisabled(),true)
+ assert.equal(await page.locator('.alignment strong').count(),2)
+ aligned=true
+ await page.getByText(/현재 7축 모두 기준 안/).waitFor({timeout:3000})
+ assert.equal(await page.locator('.alignment strong').count(),1)
+ assert.equal(await page.locator('.values .outside').count(),0)
+ assert.equal(await btn('실물 구동').isDisabled(),true)
  unreferenced=true
  await page.getByText(/원시 각도 · 영점 미검증/).waitFor({timeout:3000})
  assert.equal(await page.locator('.alignment').count(),0)

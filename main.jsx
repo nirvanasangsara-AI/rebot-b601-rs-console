@@ -189,6 +189,8 @@ function App(){
  })
  const fresh=readOnly&&!calBusy&&s.rows.length===7&&s.fresh!=null&&s.fresh<.75&&
   s.rows.every((r,i)=>r.id===i+1&&Number.isFinite(s.cal?r.angle:r.q)&&!r.fault&&!r.warning&&r.mode===0&&Math.abs(r.amp)<=.15&&Math.abs(r.v)<=.18&&r.voltage>=42&&r.voltage<=53)
+ const beyond=r=>Math.abs(r.angle)>s.referenceDeg*Math.PI/180
+ const pending=fresh&&s.cal?s.rows.filter(beyond):[]
  const pose=live?lastLive.current||HOME:angles
  const aperture=live?lastGrip.current:jaw
  const stop=()=>end('정지')
@@ -203,18 +205,18 @@ function App(){
  <summary>{s.inspection?s.reason:calBusy?'영점 측정 중 · 움직이지 마세요':s.calibrated?'영점 확인 완료':'실물 잠금 · 기준 자세를 확인하세요'}{s.calibrated&&s.cal&&<small>　재측정 차이 {s.cal.error.toFixed(3)}°</small>}</summary>
  {s.inspection?<p>실물 운전과 영점 저장이 잠겼습니다. 모터가 해제되면 팔이 내려올 수 있습니다. {s.cal?'저장 시각 '+s.cal.stamp+' · 맥북 기준 ±'+s.referenceDeg+'°':'이 컴퓨터에 저장 기준 없음 · 엔코더 원시 각도 표시'}</p>:<p>팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫으세요. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 영점 사진</a> · {s.cal?'저장 시각 '+s.cal.stamp+' · 표시 각도는 저장 기준과의 차이입니다.':'맥북 기준만 저장합니다.'}</p>}
  {readOnly&&s.cal&&<div className="alignment">
- <small>저장 기준까지 남은 각도 · 엔코더 기준 · 토크 해제와 받침 확인 후 비교</small>
  {!fresh?<strong>{calBusy?'재검사 중':'실측 상태 확인 중 · 조정 중지'}</strong>:
- <div>{s.rows.map((r,i)=>{
-   const d=-r.angle*180/Math.PI,within=Math.abs(d)<=s.referenceDeg
-   if(i!==3&&i!==4&&within)return null
-   return <strong key={i} className={within?'match':''}>{i===6?'집게':'J'+(i+1)}　{within?'범위 안':(d>0?'＋ 증가 ':'− 감소 ')+Math.abs(d).toFixed(2)+'°'}</strong>
- })}</div>}
- {fresh&&s.rows.every(r=>Math.abs(r.angle)*180/Math.PI<=s.referenceDeg)&&<p>전 축이 비교 범위 안입니다. 재검사는 모터를 구동하지 않습니다.</p>}
+ pending.length===0?<strong className="match">현재 7축 모두 기준 안 · 운전 잠금은 별도 점검 필요</strong>:
+ <><small>기준 초과 {pending.length}축 · 표시값은 영점까지 남은 각도 · 허용 범위 ±{s.referenceDeg}°</small>
+ <div>{pending.map(r=>{
+   const d=-r.angle*180/Math.PI
+   return <strong key={r.id}>{r.id===7?'집게':'J'+r.id}　{d>0?'＋ 증가 ':'− 감소 '}{Math.abs(d).toFixed(3)}°</strong>
+ })}</div></>}
+ {s.inspection&&<p>운전 잠금 · J6 보호 정지 원인과 정지 시 하중 지지 확인 필요</p>}
  </div>}
  <div className="values">{s.rows.map((r,i)=>{
    const deg=x=>(x*180/Math.PI).toFixed(3)+'°'
-   const outside=s.inspection&&s.cal&&Math.abs(r.angle)>s.referenceDeg*Math.PI/180
+   const outside=s.inspection&&s.cal&&beyond(r)
    return <div key={i} className={outside?'outside':''}><small>{i===6?'집게':'J'+(i+1)}{outside?' · 초과':''}</small>
    {s.inspection&&s.cal&&<><small>저장 {deg(s.cal.zero[i])}</small><small>현재 {deg(r.q)}</small>차이 </>}{deg(r.angle??r.q)}
    <small>{r.torque!=null?r.torque.toFixed(2)+' N·m':s.active?'구동 중':r.amp?.toFixed(2)+' A'}</small></div>
@@ -222,7 +224,7 @@ function App(){
  {s.inspection&&s.cal&&<div className="pair">
  <button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('compare')}>{calBusy?'측정 중…':'저장값 재검사 · 읽기 전용'}</button>
  </div>}
- {!s.inspection&&<div className="pair">{s.cal&&<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('verify')}>저장값 확인 후 잠금 해제</button>}<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('calibrate')}>현재 자세로 영점 저장</button></div>}<p>{s.inspection&&s.events?.length?'이전 검사·기록 '+s.events[0][0]+' · ':''}{s.message}</p></details>}
+ {!s.inspection&&<div className="pair">{s.cal&&<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('verify')}>저장값 확인 후 잠금 해제</button>}<button disabled={calBusy||!!active||!!s.active} onClick={()=>measure('calibrate')}>현재 자세로 영점 저장</button></div>}<p>{s.inspection&&s.events?.length?'이전 기록 (실시간 값과 별개) '+s.events[0][0]+' · ':''}{s.message}</p></details>}
  <div className="layout"><section className="panel controls">
  <h2><Play/> {live?'저속 시연':'모의 시연'} <small>손목 · {live?'3':'최대 '+SIM_DEMO_ANGLE}° 왕복 / {Number((6/rate).toFixed(1))}초</small></h2>
  <div className="demos">{['one','two'].map((op,i)=><button key={op} className={active===op?'on':''} disabled={!!active||!!s.active||blocked||holding} onClick={()=>start(op)}><b>{i+1}</b>{i?<RotateCw/>:<RotateCcw/>}{i?'＋ 방향':'− 방향'}</button>)}</div>
