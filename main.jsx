@@ -1,3 +1,4 @@
+import {plan} from './presentation.js'
 import React,{useState,useEffect,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Bot,Play,Square,RotateCw,RotateCcw,Radio,Gamepad2,Maximize,Video,FileText,History,Box} from 'lucide-react'
@@ -5,6 +6,7 @@ import {speech,history} from './notes.js'
 import Camera from './Camera.jsx'
 import Scene from './Scene.jsx'
 import './style.css'
+const presentation=import.meta.env.MODE==='presentation'
 const HOME=[0,0,0,0,0,0]
 const SIM_RATE=3
 const SIM_MAX=12
@@ -12,6 +14,7 @@ const SIM_ROLL_SPEED=15
 const SIM_ROLL_LIMIT=130
 const SIM_DEMO_ANGLE=30
 const post=async data=>{
+ if(presentation)return plan(data)
  const r=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive:data.op==='stop',signal:AbortSignal.timeout(['verify','calibrate','compare'].includes(data.op)?12000:1800)})
  if(!r.ok)throw Error(r.status)
  return r.json()
@@ -24,7 +27,7 @@ function App(){
  const [note,edit]=useState(localStorage.getItem('talk')||speech)
  const cmd=useRef(null),state=useRef(s),q=useRef(HOME)
  const measured=s.rows.slice(0,6).map(r=>(r.angle??r.q)*180/Math.PI)
- const ready=s.hardware&&s.calibrated&&s.profile===4&&!s.reason&&s.rows.length===7
+ const ready=!presentation&&s.hardware&&s.calibrated&&s.profile===4&&!s.reason&&s.rows.length===7
  const [jaw,setJaw]=useState(0),[xyz,setXYZ]=useState([0,0,0])
  const holding=!!(live&&cmd.current?.jog&&s.active===cmd.current.id)
  const lift=live?s.xyz?.[2]??0:xyz[2]
@@ -45,7 +48,7 @@ function App(){
  const [calBusy,calWait]=useState(false),calRef=useRef(false)
  const lastLive=useRef(null),lastGrip=useRef(0)
  async function measure(op){
-  if(cmd.current||calRef.current)return
+  if(presentation||cmd.current||calRef.current)return
   const intro=op==='verify'?'저장된 기준과 일치하면 운전 잠금이 풀립니다.':'현재 자세를 맥북 영점으로 저장합니다. 기존 기준은 백업됩니다.'
   if(op!=='compare'&&!confirm(intro+' 모터 영점은 그대로입니다. 정지 원인을 점검하고 제조사 기준대로 팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫았나요?'))return
   calRef.current=true;calWait(true)
@@ -78,7 +81,7 @@ function App(){
    if(busy||cmd.current?.live||calRef.current)return
    busy=true
    try{
-    if(import.meta.env.DEV)return
+    if(presentation||import.meta.env.DEV)return
     let x
     if(Date.now()-last>2500&&!document.hidden&&!state.current.active){
      last=Date.now();x=await post({op:'probe'})
@@ -87,8 +90,8 @@ function App(){
    }catch{if(!cmd.current?.live&&!calRef.current){update({rows:[]});say('로컬 서버 확인 필요')}}
    finally{busy=false}
   }
-  sync();const interval=setInterval(sync,500)
-  if(!localStorage.getItem('talk')&&!import.meta.env.DEV)fetch('/api/notes').then(r=>r.text()).then(t=>{if(t&&!localStorage.getItem('talk'))edit(t)})
+  const interval=presentation?null:setInterval(sync,500);if(!presentation)sync()
+  if(!presentation&&!localStorage.getItem('talk')&&!import.meta.env.DEV)fetch('/api/notes').then(r=>r.text()).then(t=>{if(t&&!localStorage.getItem('talk'))edit(t)})
   const stop=()=>{if(cmd.current)end('조작 중지')}
   const key=e=>{if(e.key==='Escape')end('정지')}
   window.addEventListener('blur',stop);window.addEventListener('pagehide',stop);window.addEventListener('keydown',key)
@@ -159,7 +162,7 @@ function App(){
      if(cmd.current!==c)return
      if(next.limit)return end('모의 이동 끝 · '+({f:'앞',b:'뒤',u:'위',d:'아래',l:'왼쪽',r:'오른쪽'}[op])+' 방향으로 더 이동할 수 없습니다.',false)
      position(next.q);setXYZ(next.xyz)
-    }catch{if(cmd.current===c)end('모의 위치 계산 실패 · 로컬 서버를 확인하세요',false)}
+    }catch{if(cmd.current===c)end(presentation?'한팔 모델이 표시되면 다시 눌러 주세요':'모의 위치 계산 실패 · 로컬 서버를 확인하세요',false)}
     finally{c.wait=false}
    }
   },jog?30:25)
@@ -187,9 +190,9 @@ function App(){
  const aperture=live?lastGrip.current:jaw
  const stop=()=>end('정지')
  return <main>
- <header><div className="brand"><Bot/> reBot <span>B601-RS</span></div><div className="row"><span className={s.rows.length?'good':'muted'}><Radio size={16}/> {s.rows.length?'모터 7 / 7':'연결 대기'}</span><button className="icon" title="전체 화면" onClick={()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}><Maximize size={18}/></button><button className="stop" onClick={stop}><Square size={15} fill="currentColor"/>정지 <small>Esc</small></button></div></header>
- <div className="top"><h1>로봇 암 제어</h1><div className="switch"><button disabled={!!active||holding} className={!live?'selected':''} onClick={()=>{switchMode(false);position(HOME);say('시뮬레이션 대기')}}>시뮬레이션</button><button disabled={!ready||!!active||calBusy||holding} className={live&&!s.inspection?'selected':''} onClick={()=>{if(confirm('수동 운전은 팔 6축과 집게를 움직입니다. 팔의 낙하 방지 받침과 비상 정지 수단, 빈 집게, 주변과 가동 범위, 다른 제어 앱 종료를 확인하세요. 정지·통신 단절 시 모터가 해제되며 팔이 내려올 수 있습니다.')){switchMode(true);say('실물 조작 준비 · 저속')}}}>{live&&s.inspection?'실측 전용':'실물 구동'}</button></div></div>
- {s.hardware&&<details className="zero" open={calBusy||!s.calibrated}>
+ <header><div className="brand"><Bot/> reBot <span>B601-RS</span></div><div className="row">{presentation?<span className="good"><Box size={16}/> 발표용 모의</span>:<span className={s.rows.length?'good':'muted'}><Radio size={16}/> {s.rows.length?'모터 7 / 7':'연결 대기'}</span>}<button className="icon" title="전체 화면" onClick={()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}><Maximize size={18}/></button><button className="stop" onClick={stop}><Square size={15} fill="currentColor"/>정지 <small>Esc</small></button></div></header>
+ <div className="top"><h1>로봇 암 제어</h1><div className="switch"><button disabled={!!active||holding} className={!live?'selected':''} onClick={()=>{switchMode(false);position(HOME);say('시뮬레이션 대기')}}>시뮬레이션</button>{!presentation&&<button disabled={!ready||!!active||calBusy||holding} className={live&&!s.inspection?'selected':''} onClick={()=>{if(confirm('수동 운전은 팔 6축과 집게를 움직입니다. 팔의 낙하 방지 받침과 비상 정지 수단, 빈 집게, 주변과 가동 범위, 다른 제어 앱 종료를 확인하세요. 정지·통신 단절 시 모터가 해제되며 팔이 내려올 수 있습니다.')){switchMode(true);say('실물 조작 준비 · 저속')}}}>{live&&s.inspection?'실측 전용':'실물 구동'}</button>}</div></div>
+ {!presentation&&s.hardware&&<details className="zero" open={calBusy||!s.calibrated}>
  <summary>{s.inspection?s.reason:calBusy?'영점 측정 중 · 움직이지 마세요':s.calibrated?'영점 확인 완료':'실물 잠금 · 기준 자세를 확인하세요'}{s.calibrated&&s.cal&&<small>　재측정 차이 {s.cal.error.toFixed(3)}°</small>}</summary>
  {s.inspection?<p>실물 운전과 영점 저장이 잠겼습니다. 모터가 해제되면 팔이 내려올 수 있습니다. {s.cal?'저장 시각 '+s.cal.stamp+' · 맥북 기준 ±'+s.referenceDeg+'°':'저장된 기준 없음'}</p>:<p>팔을 접어 받치고 손목을 정렬한 뒤 빈 집게를 완전히 닫으세요. <a target="_blank" rel="noreferrer" href="https://files.seeedstudio.com/wiki/robotics/projects/rebot_arm/tutorial_1/chapter-11/ch11-01.png">제조사 영점 사진</a> · {s.cal?'저장 시각 '+s.cal.stamp+' · 표시 각도는 저장 기준과의 차이입니다.':'맥북 기준만 저장합니다.'}</p>}
  <div className="values">{s.rows.map((r,i)=>{
@@ -227,7 +230,7 @@ function App(){
  {live&&tracking.length>0&&<table className="tracking"><thead><tr><th>{holding?'영점 기준':roll?.base!=null?'시작점 기준':'영점 기준'}</th><th>목표</th><th>실측</th><th>차이</th></tr></thead>
  <tbody>{tracking.map(t=><tr key={t.label}><th>{t.label}</th><td>{t.goal}</td><td>{t.actual}</td><td>{t.diff}</td></tr>)}</tbody></table>}
  <div className="meters">{pose.map((a,i)=><div key={i}><small>J{i+1}</small><strong>{a.toFixed(1)}°</strong></div>)}</div></section></div>
- <footer><b>{live?'실물':'모의'}</b> {holding?s.message:blocked?s.reason||'통신 확인 필요':message} <span>{s.sdk?'Dream Labs '+s.sdk+' 설치 · ':''}AI 미연결</span></footer>
+ <footer><b>{live?'실물':'모의'}</b> {holding?s.message:blocked?s.reason||'통신 확인 필요':message} <span>{presentation?<a href="https://github.com/nirvanasangsara-AI/rebot-b601-rs-console" target="_blank" rel="noreferrer">시연 코드 · 기구 모델 출처</a>:<>{s.sdk?'Dream Labs '+s.sdk+' 설치 · ':''}AI 미연결</>}</span></footer>
  </main>
 }
 createRoot(document.getElementById('root')).render(<App/>)

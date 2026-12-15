@@ -1,6 +1,6 @@
 {
   "name":"rebot-b601-rs-console","private":true,"type":"module","version":"1.0.0",
-  "scripts":{"dev":"vite --host 127.0.0.1","build":"vite build","start":"python3 server.py","check":"node tools/check.mjs"},
+  "scripts":{"dev":"vite --host 127.0.0.1","build":"vite build","build:demo":"vite build --mode presentation --base ./ --outDir dist-demo","start":"python3 server.py","check":"node tools/check.mjs"},
   "dependencies":{"three":"0.186.1","react":"19.2.8","react-dom":"19.2.8","lucide-react":"1.62.0"},
   "devDependencies":{"vite":"8.4.2","playwright-core":"1.64.1"}
 }

@@ -11,3 +11,4 @@ __pycache__/
 .local/
 screens/
 playwright-report/
+dist-demo/

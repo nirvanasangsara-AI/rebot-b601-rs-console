@@ -6,11 +6,14 @@ try{
  const page=await browser.newPage()
  const errors=[]
  page.on('pageerror',err=>errors.push(String(err)))
- await page.goto('http://127.0.0.1:8618')
+ const site=process.env.DEMO_URL
+ if(site)page.on('request',r=>{if(r.url().includes('/api/')||r.method()!=='GET')errors.push(r.url())})
+ await page.goto(site||'http://127.0.0.1:8618')
  const btn=text=>page.getByRole('button',{name:text,exact:true})
  await page.locator('canvas').waitFor({timeout:8000})
  await page.waitForFunction(()=>document.querySelector('canvas').width>300)
- assert.equal(await btn('실물 구동').isDisabled(),true)
+ if(site)assert.equal(await btn('실물 구동').count(),0)
+ else assert.equal(await btn('실물 구동').isDisabled(),true)
  fs.mkdirSync('screens',{recursive:true})
  for(const width of [1440,1920,768,360]){
   await page.setViewportSize({width,height:width===360?820:960})
@@ -87,6 +90,10 @@ try{
  await page.locator('select').first().selectOption({index:1})
  await page.waitForFunction(()=>document.querySelector('video').videoWidth>0)
  assert.ok(await page.locator('select').last().locator('option').nth(1).evaluate(el=>el.disabled))
+ if(site){
+  assert.deepEqual(errors,[])
+  console.log('OK: presentation, 4 viewports, 6 directions, wrist, gripper, camera, no API')
+ }else{
  // Drop telemetry at the end of a mocked motion. Never bind this check to the physical server.
  let missing=false,active='',jogging=false,inspection=false
  const commands=[]
@@ -147,4 +154,5 @@ try{
  }
  assert.deepEqual(errors,[])
  console.log('OK: 4 viewports, simulated motion, mocked live direction/roll/jaw, hold/release, Esc, stale readings, notes and camera')
+ }
 }finally{await browser.close()}
